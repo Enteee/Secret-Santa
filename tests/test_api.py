@@ -378,7 +378,7 @@ def test_each_app_serves_only_its_own_store():
     assert client_one.get(f"/{secret_of_two}").status_code == 404
 
 
-# -- the "Kein Wunsch" button ----------------------------------------------
+# -- the "Weiter ohne Wunsch" button ---------------------------------------
 
 
 def test_kein_wunsch_button_confirms_an_empty_list(client, store):

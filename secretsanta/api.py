@@ -362,7 +362,7 @@ def create_app(store: Store) -> FastAPI:
             # No mutation whatsoever: the confirm page is the irreversibility
             # gate, and the cleaned values round-trip through hidden fields.
             #
-            # "none" is the explicit "Kein Wunsch" button: it discards whatever
+            # "none" is the explicit "Weiter ohne Wunsch" button: it discards whatever
             # is in the fields and confirms an empty list. It deliberately still
             # goes through the confirm page rather than locking straight away --
             # submitting is irreversible, so one stray tap must not be able to
