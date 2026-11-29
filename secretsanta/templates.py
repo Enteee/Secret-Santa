@@ -25,9 +25,9 @@ plain POST, and the whole document is one ~8 KB response with no subresources.
 
 from __future__ import annotations
 
-import random
-
 import jinja2
+
+from . import decor
 
 from secretsanta.models import MAX_WISH_LEN, MAX_WISHES, WishlistView
 
@@ -140,27 +140,7 @@ input:focus-visible,.btn:focus-visible{outline:2px solid var(--gold);outline-off
 @media (prefers-reduced-motion:reduce){
   body::before{animation:none}
 }
-/* A santa drifting across the screen. position:fixed and pointer-events:none
-   so it can never affect layout or swallow a tap, and translate past both
-   edges so it is fully offscreen at each end rather than clipped. The timing
-   and height are randomised per page render (see _santa_style). */
-.santa{
-  position:fixed;left:0;top:40vh;z-index:0;
-  font-size:2.2rem;line-height:1;pointer-events:none;user-select:none;
-  will-change:transform;
-  animation:sleigh 30s linear infinite;
-}
-@keyframes sleigh{
-  from{transform:translateX(-20vw) translateY(0) scaleX(-1)}
-  50% {transform:translateX(50vw) translateY(-3vh) scaleX(-1)}
-  to  {transform:translateX(120vw) translateY(0) scaleX(-1)}
-}
-.player{margin:1.25rem 0 0}
-.player audio{width:100%;height:36px;display:block}
-.player .lab{display:block;margin:0 0 .35rem}
-@media (prefers-reduced-motion:reduce){
-  .santa{animation:none;display:none}
-}
+{{ decor_css }}
 @media (min-width:40em){
   body{padding:2.5rem 1.5rem max(2.5rem,env(safe-area-inset-bottom))}
   .card{padding:1.9rem}
@@ -170,7 +150,7 @@ input:focus-visible,.btn:focus-visible{outline:2px solid var(--gold);outline-off
 </style>
 </head>
 <body>
-<div class="santa" aria-hidden="true" style="{{ santa_style }}">🎅</div>
+{{ santa }}
 <div class="wrap">
   <div class="card">
     <div class="garland" aria-hidden="true"></div>
@@ -248,11 +228,11 @@ PAGE_SANTA = """{% extends "layout.html" %}
     </form>
 {% endif %}
 
-    <div class="player">
-      <span class="lab muted"><span aria-hidden="true">🎄</span> Weihnachtsmusik</span>
-      <audio id="bgm" src="/{{ secret|urlencode }}/music.wav"
-             loop preload="auto" controls></audio>
-    </div>
+    <!-- No controls: the music is meant to just play. It is started by app.js,
+         because browsers refuse to play audio before a user gesture -- so it
+         begins on the visitor's first tap if autoplay is denied. -->
+    <audio id="bgm" src="/{{ secret|urlencode }}/music.wav"
+           loop preload="auto"></audio>
 
     <div id="ss" hidden
          data-wishes-url="/{{ secret|urlencode }}/wishes"
@@ -428,21 +408,6 @@ APP_JS = """(function () {
 """
 
 
-def _santa_style() -> str:
-    """Randomise the sleigh per page render.
-
-    CSS has no randomness, so the variation comes from the server: a different
-    height, speed and head start every time the page is loaded. Returned as a
-    style attribute, which the page CSP permits via style-src 'unsafe-inline'.
-    """
-    return (
-        f"top:{random.randint(8, 72)}vh;"
-        f"animation-duration:{random.randint(18, 46)}s;"
-        f"animation-delay:-{random.randint(0, 40)}s;"
-        f"font-size:{random.choice(['1.8rem', '2.2rem', '2.6rem'])}"
-    )
-
-
 ENV = jinja2.Environment(
     loader=jinja2.DictLoader(
         {
@@ -475,7 +440,8 @@ def render_participant(
     ``me.submitted`` is false; once submitted the form is gone.
     """
     return ENV.get_template("santa.html").render(
-        santa_style=_santa_style(),
+        santa=decor.santa_markup(),
+        decor_css=decor.CSS,
         secret=secret,
         me=me,
         recipient=recipient,
@@ -490,12 +456,20 @@ def render_confirm(*, secret: str, recipient: WishlistView, wishes: list[str]) -
     will be stored and then re-posts those same values.
     """
     return ENV.get_template("confirm.html").render(
-        santa_style=_santa_style(), secret=secret, recipient=recipient, wishes=wishes
+        santa=decor.santa_markup(),
+        decor_css=decor.CSS,
+        secret=secret,
+        recipient=recipient,
+        wishes=wishes,
     )
 
 
 def render_error(*, code: int, headline: str, detail: str) -> str:
     """Themed error page. ``detail`` must never reveal whether a secret exists."""
     return ENV.get_template("error.html").render(
-        santa_style=_santa_style(), code=code, headline=headline, detail=detail
+        santa=decor.santa_markup(),
+        decor_css=decor.CSS,
+        code=code,
+        headline=headline,
+        detail=detail,
     )

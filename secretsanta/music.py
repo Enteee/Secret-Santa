@@ -1,28 +1,50 @@
 """Christmas background music, synthesised rather than shipped.
 
 No audio file is vendored and nothing is fetched from a CDN: the melody is
-"Jingle Bells" (James Lord Pierpont, 1857 -- long in the public domain), turned
-into a small mono WAV at import time. It is served from a route rather than
-inlined as a data: URI, so the page stays a few kilobytes and the audio is only
-fetched if someone actually presses play.
+"Jingle Bells" (James Lord Pierpont, 1857 -- long in the public domain), played
+on a synthesised music box and rendered to a WAV at import time.
 
-Browsers will not autoplay audio without a prior user gesture, and the
-participant pages carry no JavaScript to arrange one, so this is a player the
-visitor starts -- not sound that ambushes them. That is also the better
-behaviour for a link someone opens on a phone in company.
+The timbre is additive: each note is a stack of partials, every one with its own
+exponential decay, which is what a struck metal bar actually does and what makes
+this read as a music box rather than a beep. A detuned pair per partial gives a
+slow chorus, a plucked bass outlines the harmony, and a short feedback delay puts
+it in a room instead of a vacuum. 22.05 kHz 16-bit, because 8-bit at 8 kHz
+sounded like a 1980s greetings card.
+
+Served from a route rather than inlined, so the page stays a few kilobytes and
+the audio is only fetched if it is actually played.
 """
 
+import array
 import io
 import math
 import wave
 
-#: 8 kHz mono is lo-fi, which suits a bell-ish square-ish melody, and keeps the
-#: response around 80 kB instead of half a megabyte.
-SAMPLE_RATE = 8000
-BEAT_SECONDS = 0.32
-AMPLITUDE = 0.34
+SAMPLE_RATE = 22050
+BEAT_SECONDS = 0.34
+
+#: (ratio, amplitude, decay). Slightly inharmonic upper partials and a fast
+#: decay on the high ones: bright on the attack, mellow once it rings.
+_PARTIALS: tuple[tuple[float, float, float], ...] = (
+    (1.00, 1.00, 1.6),
+    (2.00, 0.42, 2.6),
+    (3.01, 0.20, 4.0),
+    (4.02, 0.11, 5.6),
+    (5.98, 0.055, 7.5),
+    (8.04, 0.025, 9.5),
+)
+
+#: Detune in cents for the doubled voice, for a slow chorus shimmer.
+_DETUNE_CENTS = 7.0
 
 _NOTES = {
+    "C3": 130.81,
+    "D3": 146.83,
+    "E3": 164.81,
+    "F3": 174.61,
+    "G3": 196.00,
+    "A3": 220.00,
+    "B3": 246.94,
     "C4": 261.63,
     "D4": 293.66,
     "E4": 329.63,
@@ -32,27 +54,27 @@ _NOTES = {
     "B4": 493.88,
     "C5": 523.25,
     "D5": 587.33,
-    "G3": 196.00,
-    "-": 0.0,  # rest
+    "E5": 659.26,
+    "F5": 698.46,
+    "G5": 783.99,
 }
 
-#: The chorus, twice through with a rest between, so `loop` on the audio
-#: element rejoins it sensibly: "Jingle bells, jingle all the way..."
-_MELODY: list[tuple[str, float]] = [
-    # Jingle bells, jingle bells,
+#: Melody: the verse ("Dashing through the snow") then the chorus, as
+#: (note or None for a rest, beats).
+_MELODY: tuple[tuple[str | None, float], ...] = (
+    # Dashing through the snow, in a one-horse open sleigh
     ("E4", 1),
     ("E4", 1),
     ("E4", 2),
     ("E4", 1),
     ("E4", 1),
     ("E4", 2),
-    # jingle all the way.
     ("E4", 1),
     ("G4", 1),
     ("C4", 1.5),
     ("D4", 0.5),
     ("E4", 4),
-    # Oh what fun it is to ride
+    # O'er the fields we go, laughing all the way
     ("F4", 1),
     ("F4", 1),
     ("F4", 1.5),
@@ -62,15 +84,13 @@ _MELODY: list[tuple[str, float]] = [
     ("E4", 1),
     ("E4", 0.5),
     ("E4", 0.5),
-    # in a one-horse open sleigh.
     ("E4", 1),
     ("D4", 1),
     ("D4", 1),
     ("E4", 1),
     ("D4", 2),
     ("G4", 2),
-    ("-", 2),
-    # Dashing through the snow
+    # Jingle bells, jingle bells, jingle all the way
     ("E4", 1),
     ("E4", 1),
     ("E4", 2),
@@ -82,6 +102,7 @@ _MELODY: list[tuple[str, float]] = [
     ("C4", 1.5),
     ("D4", 0.5),
     ("E4", 4),
+    # Oh what fun it is to ride in a one-horse open sleigh
     ("F4", 1),
     ("F4", 1),
     ("F4", 1.5),
@@ -96,58 +117,131 @@ _MELODY: list[tuple[str, float]] = [
     ("F4", 1),
     ("D4", 1),
     ("C4", 4),
-    ("-", 2),
-]
+    (None, 2),
+)
+
+#: Bass: root notes under the melody, one per bar, same length in beats.
+_BASS: tuple[tuple[str | None, float], ...] = (
+    ("C3", 4),
+    ("C3", 4),
+    ("C3", 4),
+    ("G3", 4),
+    ("F3", 4),
+    ("C3", 4),
+    ("G3", 4),
+    ("G3", 4),
+    ("C3", 4),
+    ("C3", 4),
+    ("C3", 4),
+    ("G3", 4),
+    ("F3", 4),
+    ("C3", 4),
+    ("G3", 4),
+    ("C3", 4),
+    (None, 2),
+)
 
 
-def _render_note(frequency: float, seconds: float) -> bytearray:
-    """One note as unsigned 8-bit samples.
-
-    Sine plus a quiet third harmonic for a little bite, under an attack/decay
-    envelope. The envelope is the point: stepping straight from silence to a
-    waveform mid-cycle clicks audibly, and a loop of clicks is unpleasant.
-    """
+def _voice(
+    frequency: float,
+    seconds: float,
+    partials: tuple[tuple[float, float, float], ...],
+    amplitude: float,
+) -> list[float]:
+    """One struck note: detuned pairs of exponentially decaying partials."""
     total = int(SAMPLE_RATE * seconds)
-    out = bytearray(total)
+    out = [0.0] * total
     if frequency <= 0.0:
-        # A rest still has to be silence at the 8-bit midpoint, not zero, or it
-        # reads as a DC jump and clicks just like a bad envelope would.
-        return bytearray(b"\x80" * total)
+        return out
 
-    attack = max(1, int(0.012 * SAMPLE_RATE))
-    release = max(1, int(0.09 * SAMPLE_RATE))
-    omega = 2.0 * math.pi * frequency / SAMPLE_RATE
+    # A couple of milliseconds of attack. Without it the waveform starts
+    # mid-cycle and every note begins with an audible click.
+    attack = max(1, int(0.004 * SAMPLE_RATE))
+    detune = 2.0 ** (_DETUNE_CENTS / 1200.0)
 
-    for i in range(total):
-        if i < attack:
-            envelope = i / attack
-        elif i > total - release:
-            envelope = max(0.0, (total - i) / release)
-        else:
-            envelope = 1.0
-        # Slight decay across the note so repeated quarters do not sound flat.
-        envelope *= 1.0 - 0.35 * (i / total)
+    for ratio, partial_amp, decay in partials:
+        for freq in (frequency * ratio, frequency * ratio * detune):
+            omega = 2.0 * math.pi * freq / SAMPLE_RATE
+            if freq > SAMPLE_RATE * 0.45:
+                continue  # above Nyquist-ish: would alias into mush
+            gain = partial_amp * amplitude * 0.5
+            for i in range(total):
+                envelope = math.exp(-decay * i / SAMPLE_RATE)
+                if i < attack:
+                    envelope *= i / attack
+                out[i] += gain * envelope * math.sin(omega * i)
+    return out
 
-        value = math.sin(omega * i) + 0.22 * math.sin(3.0 * omega * i)
-        sample = 128 + int(127 * AMPLITUDE * envelope * value)
-        out[i] = min(255, max(0, sample))
+
+def _render_line(
+    notes: tuple[tuple[str | None, float], ...],
+    partials: tuple[tuple[float, float, float], ...],
+    amplitude: float,
+    total_samples: int,
+) -> list[float]:
+    """Lay one monophonic line out on a buffer, letting notes ring past their
+    nominal length -- a music box does not stop when the next note starts."""
+    buffer = [0.0] * total_samples
+    cursor = 0
+    for name, beats in notes:
+        step = int(SAMPLE_RATE * beats * BEAT_SECONDS)
+        if name is not None:
+            # Ring for up to a second beyond the note, so the decay tail
+            # overlaps the next note instead of being cut off.
+            ring = beats * BEAT_SECONDS + 1.0
+            voice = _voice(_NOTES[name], ring, partials, amplitude)
+            for i, sample in enumerate(voice):
+                index = cursor + i
+                if index >= total_samples:
+                    break
+                buffer[index] += sample
+        cursor += step
+    return buffer
+
+
+def _reverb(signal: list[float]) -> list[float]:
+    """A few feedback delay taps. Not a real reverb, but it stops the music box
+    sounding like it is in an anechoic chamber."""
+    out = list(signal)
+    for delay_ms, gain in ((67.0, 0.26), (113.0, 0.18), (173.0, 0.11)):
+        delay = int(SAMPLE_RATE * delay_ms / 1000.0)
+        for i in range(delay, len(out)):
+            out[i] += gain * out[i - delay]
     return out
 
 
 def _render_wav() -> bytes:
-    frames = bytearray()
-    for name, beats in _MELODY:
-        frames += _render_note(_NOTES[name], beats * BEAT_SECONDS)
+    beats = sum(b for _, b in _MELODY)
+    total = int(SAMPLE_RATE * (beats * BEAT_SECONDS + 1.5))
+
+    melody = _render_line(_MELODY, _PARTIALS, 0.80, total)
+    # Bass: fewer, softer partials and a slower decay, so it supports rather
+    # than competes with the melody.
+    bass = _render_line(
+        _BASS, ((1.0, 1.0, 1.1), (2.0, 0.28, 2.0), (3.0, 0.08, 3.2)), 0.42, total
+    )
+
+    mixed = _reverb([melody[i] + bass[i] for i in range(total)])
+
+    peak = max((abs(x) for x in mixed), default=1.0) or 1.0
+    # Normalise to -1.5 dBFS, then a soft knee on the peaks so the loudest
+    # chord does not clip into a buzz.
+    scale = 0.84 / peak
+    frames = array.array("h")
+    for sample in mixed:
+        value = sample * scale
+        value = math.tanh(value * 1.2) / math.tanh(1.2)
+        frames.append(int(max(-32768, min(32767, value * 32767))))
 
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as handle:
         handle.setnchannels(1)
-        handle.setsampwidth(1)
+        handle.setsampwidth(2)
         handle.setframerate(SAMPLE_RATE)
-        handle.writeframes(bytes(frames))
+        handle.writeframes(frames.tobytes())
     return buffer.getvalue()
 
 
-#: Rendered once at import. Roughly 80 kB, so it is cheap to hold and the route
-#: is a plain byte copy rather than per-request synthesis.
+#: Rendered once at import, so the route is a byte copy rather than per-request
+#: synthesis. Costs a second or so of startup and a couple of MB resident.
 WAV_BYTES: bytes = _render_wav()
