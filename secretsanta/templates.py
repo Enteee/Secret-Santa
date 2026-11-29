@@ -200,8 +200,7 @@ PAGE_SANTA = """{% extends "layout.html" %}
       <strong>Nur einmal möglich.</strong> Du kannst deine Wünsche
       <strong>einmal</strong> abschicken, danach lassen sie sich
       <strong>nicht mehr ändern</strong>. Gar keine Wünsche anzugeben ist auch
-      erlaubt – dein Santa wählt dann frei. Höchstens {{ max_wishes }} Wünsche,
-      je {{ max_wish_len }} Zeichen.
+      erlaubt – dein Santa wählt dann frei.
     </div>
     <form method="post" action="/{{ secret|urlencode }}/wishes">
 {% for i in range(max_wishes) %}

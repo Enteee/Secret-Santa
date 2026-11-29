@@ -180,8 +180,15 @@ def test_wish_one_character_too_long_is_rejected_not_truncated():
 
 
 def test_wish_that_only_fits_after_cleaning_is_accepted():
-    raw = "  " + "a" * 100 + "    " + "a" * 99 + "  "
-    cleaned = "a" * 100 + " " + "a" * 99
+    """The length rule applies to the cleaned value, not the raw input.
+
+    Two words that are exactly the limit once joined by a single space, padded
+    with whitespace that cleaning collapses away.
+    """
+    left = "a" * (MAX_WISH_LEN // 2)
+    right = "b" * (MAX_WISH_LEN - len(left) - 1)
+    cleaned = f"{left} {right}"
+    raw = f"   {left}     {right}  "
     assert len(cleaned) == MAX_WISH_LEN
     assert len(raw) > MAX_WISH_LEN
     assert WishSubmission(wishes=[raw]).wishes == [cleaned]
@@ -198,7 +205,7 @@ def test_submission_cleans_each_wish():
 
 
 def test_limits_have_the_documented_values():
-    assert (MAX_WISHES, MAX_WISH_LEN) == (3, 200)
+    assert (MAX_WISHES, MAX_WISH_LEN) == (3, 100)
 
 
 # -- WishlistView ----------------------------------------------------------

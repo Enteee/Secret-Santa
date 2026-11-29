@@ -11,7 +11,9 @@ from typing import Annotated
 from pydantic import BaseModel, Field, field_validator
 
 MAX_WISHES = 3
-MAX_WISH_LEN = 200
+# Single-line input, so this is a wish, not a paragraph. Long enough for
+# "Wollsocken, Größe 43, am liebsten dunkelgrün" with room to spare.
+MAX_WISH_LEN = 100
 
 # Unicode general categories that have no business in a wish: Cc control
 # characters, Cf format characters (this is what covers the RLO/LRO bidi

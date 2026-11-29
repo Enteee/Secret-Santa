@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from secretsanta.api import create_app
+from secretsanta.models import MAX_WISH_LEN
 from secretsanta.state import Store
 
 from .conftest import NAMES3, snapshot, walk_cycle
@@ -252,7 +253,7 @@ def test_four_non_empty_wishes_are_rejected_and_nothing_is_stored(client, store)
 
 def test_over_long_wish_is_rejected_not_truncated(client, store):
     me = store.participants[0]
-    response = post(client, me.secret, ["x" * 201], "submit")
+    response = post(client, me.secret, ["x" * (MAX_WISH_LEN + 1)], "submit")
     assert 400 <= response.status_code < 500
     assert me.submitted is False
     assert me.wishes == []

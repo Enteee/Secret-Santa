@@ -193,7 +193,8 @@ nobody else - sees that list on their own page.
   cannot be changed. A confirmation step shows exactly what will be locked in.
 - **Submitting no wishes is allowed.** The santa then sees "hat keine Wünsche
   angegeben", which is deliberately distinct from "hat noch nichts abgeschickt".
-- Wishes are capped at 200 characters each. Over-long or excess wishes are rejected
+- Wishes are capped at 100 characters each (a single-line field, not a paragraph).
+  Over-long or excess wishes are rejected
   rather than silently truncated.
 
 To undo a submission, stop the server, set that participant's `submitted` back to
