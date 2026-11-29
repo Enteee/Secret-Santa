@@ -344,7 +344,7 @@ PAGE_SANTA = """{% extends "layout.html" %}
          subtract its own clock from: see models.WishView. -->
     <div id="mine">
 {% if not me.wishes %}
-      <p class="muted">Noch keine Wünsche – schreib einfach den ersten auf.</p>
+      <p class="muted">Noch keine Wünsche.</p>
 {% else %}
       <ol>
 {% for wish in me.wishes %}
@@ -647,7 +647,7 @@ APP_JS = """(function () {
           renderOwnList(
             myBox,
             data.me.wishes,
-            "Noch keine W\u00fcnsche \u2013 schreib einfach den ersten auf."
+            "Noch keine W\u00fcnsche."
           );
         }
       })

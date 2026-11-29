@@ -111,7 +111,9 @@ JS = """(function () {
      built lazily: constructing an AudioContext before a user gesture gets it
      suspended, and on some browsers routing through one also blocks autoplay. */
   var gain = null;
+  var context = null;
   var volumeIsWritable = null;
+  var pendingVolume = null;
 
   function canSetVolume() {
     if (volumeIsWritable === null) {
@@ -127,18 +129,24 @@ JS = """(function () {
     return volumeIsWritable;
   }
 
-  function gainNode() {
-    if (gain) { return gain; }
+  /* Build the graph only once a gesture has happened, never at load.
+     Routing the element through a MediaElementSource hands playback to the
+     AudioContext -- and on iOS a context created without a gesture starts
+     suspended, so doing this eagerly silences the audio outright instead of
+     merely leaving it loud. Deferring it means playback starts normally and
+     the level is corrected a moment later, on the same tap that unblocks it. */
+  function buildGraph() {
+    if (gain || !unlocked) { return null; }
     var Ctx = window.AudioContext || window.webkitAudioContext;
     if (!Ctx) { return null; }
     try {
-      var ctx = new Ctx();
-      var source = ctx.createMediaElementSource(audio);
-      gain = ctx.createGain();
+      context = new Ctx();
+      var source = context.createMediaElementSource(audio);
+      gain = context.createGain();
       source.connect(gain);
-      gain.connect(ctx.destination);
-      if (ctx.state === "suspended" && ctx.resume) { ctx.resume(); }
+      gain.connect(context.destination);
     } catch (e) {
+      context = null;
       gain = null;
     }
     return gain;
@@ -149,8 +157,33 @@ JS = """(function () {
       audio.volume = fraction;
       return;
     }
-    var node = gainNode();
+    /* iOS: volume is read-only there, so the level has to come from a gain
+       node -- which cannot exist yet if nobody has tapped. Remember it. */
+    pendingVolume = fraction;
+    var node = buildGraph();
     if (node) { node.gain.value = fraction; }
+  }
+
+  /* The first gesture is what makes audio possible at all on a phone. Resume
+     the context if one exists, build it if it was deferred, and re-apply the
+     level we wanted all along. */
+  var unlocked = false;
+  var gestures = ["pointerdown", "keydown", "touchstart"];
+  function unlock() {
+    unlocked = true;
+    for (var i = 0; i < gestures.length; i++) {
+      document.removeEventListener(gestures[i], unlock);
+    }
+    if (pendingVolume !== null) {
+      var node = buildGraph();
+      if (node) { node.gain.value = pendingVolume; }
+    }
+    if (context && context.state === "suspended" && context.resume) {
+      context.resume();
+    }
+  }
+  for (var g = 0; g < gestures.length; g++) {
+    document.addEventListener(gestures[g], unlock, { passive: true });
   }
 
   function applyMuted(muted) {

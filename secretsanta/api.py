@@ -46,6 +46,7 @@ text a participant reads in the rendered error page.
 """
 
 import logging
+import re
 from typing import Annotated
 from urllib.parse import quote
 
@@ -221,6 +222,54 @@ def _error_response(code: int) -> HTMLResponse:
         # Not a docs path by construction -- error pages are participant-facing,
         # so they get the strict policy.
         headers=_security_headers("/"),
+    )
+
+
+def _ranged(data: bytes, request: Request, media_type: str) -> Response:
+    """Serve bytes with HTTP range support.
+
+    Not optional for audio: iOS Safari probes a media source with
+    ``Range: bytes=0-1`` before it will play anything, and if the server
+    answers ``200`` with the whole body instead of ``206`` it gives up and the
+    element stays silent. That is why the music worked on desktop and not on a
+    phone. Advertising ``Accept-Ranges`` also lets any client seek without
+    re-downloading two megabytes.
+    """
+    total = len(data)
+    header = request.headers.get("range")
+    if not header:
+        return Response(
+            content=data, media_type=media_type, headers={"Accept-Ranges": "bytes"}
+        )
+
+    unsatisfiable = Response(
+        status_code=416,
+        headers={"Accept-Ranges": "bytes", "Content-Range": f"bytes */{total}"},
+    )
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", header.strip())
+    if match is None:
+        return unsatisfiable
+    first, last = match.group(1), match.group(2)
+    if first:
+        start = int(first)
+        end = int(last) if last else total - 1
+    elif last:
+        # "bytes=-N": the final N bytes.
+        start, end = max(0, total - int(last)), total - 1
+    else:
+        return unsatisfiable
+    if start >= total or start > end:
+        return unsatisfiable
+    end = min(end, total - 1)
+
+    return Response(
+        content=data[start : end + 1],
+        status_code=206,
+        media_type=media_type,
+        headers={
+            "Accept-Ranges": "bytes",
+            "Content-Range": f"bytes {start}-{end}/{total}",
+        },
     )
 
 
@@ -419,10 +468,10 @@ def create_app(store: Store) -> FastAPI:
     @app.api_route(
         "/{secret}/music.wav", methods=["GET", "HEAD"], include_in_schema=False
     )
-    async def background_music(me: CurrentParticipant) -> Response:
+    async def background_music(request: Request, me: CurrentParticipant) -> Response:
         # Not inlined as a data: URI, so the page stays a few kilobytes and the
-        # ~80 kB of audio is only fetched when it is actually played.
-        return Response(content=music.WAV_BYTES, media_type="audio/wav")
+        # audio is only fetched when it is actually played.
+        return _ranged(music.WAV_BYTES, request, "audio/wav")
 
     @app.post(
         "/{secret}/wishes",

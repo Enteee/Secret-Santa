@@ -1543,3 +1543,61 @@ def test_the_preview_image_is_the_same_for_everybody(client, store):
         client.get(f"/{a.secret}/card.png").content
         == client.get(f"/{b.secret}/card.png").content
     )
+
+
+# -- byte ranges on the audio ----------------------------------------------
+
+
+def test_audio_advertises_range_support(client, store):
+    """iOS Safari will not play a media source that cannot do ranges.
+
+    It probes with `Range: bytes=0-1` before anything else; a 200 with the
+    whole body in reply and it gives up silently. This is why the music played
+    on a desktop and not on a phone.
+    """
+    me = store.participants[0]
+    response = client.get(f"/{me.secret}/music.wav")
+    assert response.status_code == 200
+    assert response.headers["accept-ranges"] == "bytes"
+
+
+def test_the_ios_probe_gets_a_partial_response(client, store):
+    from secretsanta import music
+
+    me = store.participants[0]
+    response = client.get(f"/{me.secret}/music.wav", headers={"Range": "bytes=0-1"})
+    assert response.status_code == 206
+    assert response.content == music.WAV_BYTES[:2]
+    assert response.headers["content-range"] == f"bytes 0-1/{len(music.WAV_BYTES)}"
+
+
+@pytest.mark.parametrize(
+    "header, expected",
+    [
+        ("bytes=100-199", slice(100, 200)),
+        ("bytes=1000-", slice(1000, None)),
+        ("bytes=-500", slice(-500, None)),
+    ],
+)
+def test_range_requests_return_the_right_bytes(client, store, header, expected):
+    from secretsanta import music
+
+    me = store.participants[0]
+    response = client.get(f"/{me.secret}/music.wav", headers={"Range": header})
+    assert response.status_code == 206
+    assert response.content == music.WAV_BYTES[expected]
+
+
+@pytest.mark.parametrize("header", ["bytes=99999999-", "bytes=abc", "bytes=-0"])
+def test_an_unsatisfiable_range_is_refused(client, store, header):
+    from secretsanta import music
+
+    me = store.participants[0]
+    response = client.get(f"/{me.secret}/music.wav", headers={"Range": header})
+    assert response.status_code == 416
+    assert response.headers["content-range"] == f"bytes */{len(music.WAV_BYTES)}"
+
+
+def test_a_range_request_still_needs_the_secret(client, store):
+    response = client.get("/wrongsecret/music.wav", headers={"Range": "bytes=0-1"})
+    assert response.status_code == 404
