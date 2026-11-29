@@ -261,7 +261,6 @@ li .left,li .fixed{
   display:inline-block;margin-left:.4rem;
   font-size:.78rem;color:var(--muted);white-space:nowrap;
 }
-.foot{margin:1.1rem 0 0;text-align:center;font-size:.85rem;color:var(--muted)}
 @media (prefers-reduced-motion:reduce){
   body::before{animation:none}
 }
@@ -283,7 +282,6 @@ li .left,li .fixed{
     <div class="garland" aria-hidden="true"></div>
 {% block content %}{% endblock %}
   </div>
-  <p class="foot"><span aria-hidden="true">\U0001f384</span> Frohe Weihnachten</p>
 </div>
 </body>
 </html>
