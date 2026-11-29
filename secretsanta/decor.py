@@ -29,6 +29,9 @@ CSS = """
    edges so each pass is fully offscreen at both ends. The custom properties
    are set per render by decor.santa_markup(). */
 .sleigh{
+  /* Behind the card (z-index 0), deliberately. On a phone the card fills
+     almost the whole width, so the sleigh only ever shows as a glimpse down
+     the margins -- which is the charm of it. Do not raise this. */
   position:fixed;left:0;top:0;z-index:0;
   pointer-events:none;user-select:none;
   width:var(--w);height:auto;
