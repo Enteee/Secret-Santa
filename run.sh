@@ -25,6 +25,17 @@ STATE_DIR="${STATE_DIR:-./state}"
 mkdir -p "${STATE_DIR}"
 STATE_DIR=$(realpath "${STATE_DIR}")
 
+# The container runs as the invoking user (see --user below), so the state
+# directory has to be writable by them. Checked here rather than letting the
+# container fail, because a directory left root-owned by an older version of
+# this script is the likely cause and the fix is not obvious.
+if [ ! -w "${STATE_DIR}" ]; then
+  1>&2 echo "state directory '${STATE_DIR}' is not writable by $(id -un)."
+  1>&2 echo "If an earlier run created it as root, take it back with:"
+  1>&2 echo "  sudo chown -R \"$(id -u):$(id -g)\" '${STATE_DIR}'"
+  exit 1
+fi
+
 # Built by Nix (container.nix), not by a Dockerfile: the image is just the
 # runtime closure, so it is ~6x smaller and nothing is compiled in a container.
 #
@@ -47,7 +58,12 @@ if [ -z "${IMAGE}" ]; then
 fi
 
 
+# --user: without it the container runs as root and every file it writes into
+# the mounted state directory is root-owned on the host, so wishes.json cannot
+# be read or deleted without sudo. Running as the invoking user keeps ownership
+# sane; nothing here needs root, since the port is unprivileged.
 docker run \
+  --user "$(id -u):$(id -g)" \
   --volume "$(realpath "${TLS_CERT}"):/cert:ro" \
   --volume "$(realpath "${TLS_KEY}"):/key:ro" \
   --volume "${STATE_DIR}:/state" \

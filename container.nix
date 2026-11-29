@@ -29,7 +29,13 @@ pkgs.dockerTools.buildLayeredImage {
   # resolves the binary off PATH -- which is the form run.sh uses.
   config = {
     Cmd = [ "secretsanta" ];
-    Env = [ "PATH=/bin" ];
+    # HOME is set because run.sh passes `--user <uid>:<gid>`, and that uid has no
+    # /etc/passwd entry here -- anything calling expanduser("~") would otherwise
+    # fail. /tmp is the only writable directory in the image.
+    Env = [
+      "PATH=/bin"
+      "HOME=/tmp"
+    ];
     # Documentation only; run.sh publishes the port explicitly.
     ExposedPorts = {
       "42418/tcp" = { };

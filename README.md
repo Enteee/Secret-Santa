@@ -140,6 +140,19 @@ The script will check that `TLS_CERT` and `TLS_KEY` exist. If not, it will exit 
 the file is replaced atomically via `os.replace()`, and renaming over a bind-mounted
 file fails with `EBUSY`.
 
+The container runs as the invoking user (`--user "$(id -u):$(id -g)"`), so
+`wishes.json` ends up owned by you and mode `0600` - readable and removable without
+`sudo`. Nothing in the container needs root; the port is unprivileged.
+
+If an earlier version left you with a root-owned `state/`, take it back once with:
+
+```bash
+sudo chown -R "$(id -u):$(id -g)" state/
+```
+
+`run.sh` checks the directory is writable before starting and prints that command if
+it is not.
+
 #### Example
 
 To run the tool with three participants (`Alice`, `Bob`, and `Charlie`), using `cert.pem` and `key.pem` in the current directory, run:
