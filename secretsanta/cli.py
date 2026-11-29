@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 
 from .api import create_app
-from .state import StateError, Store
+from .state import StateError, Store, state_path_for
 
 #: Minimum roster size. With one name the only possible assignment is that
 #: person giving to themselves, which is not a secret santa round at all.
@@ -77,25 +77,26 @@ def build_parser() -> argparse.ArgumentParser:
         "names are given in. Defaults to 128 fresh random bits. MASTER SECRET: "
         "anyone who learns the seed can derive every participant's link, so "
         "treat it as sensitive as the links themselves. Note that a seed cannot "
-        "restore submitted wishes -- only --state-file does that.",
+        "restore submitted wishes -- only --state-dir does that.",
     )
 
     parser.add_argument(
-        "--state-file",
+        "--state-dir",
         type=str,
         default=None,
-        help="JSON file holding the round: assignment, secrets and submitted "
-        "wishes. Without it the round is ephemeral and every link dies with "
-        "the process. Mount the containing DIRECTORY, not the file: the file "
-        "is replaced atomically via rename.",
+        help="Directory holding one state file per seed (round-<seed>.json): "
+        "assignment, secrets and submitted wishes. Without it the round is "
+        "ephemeral. A run without --seed starts a fresh round; re-running with "
+        "a seed resumes that round.",
     )
 
     parser.add_argument(
         "--new-round",
         action="store_true",
-        help="Discard an existing --state-file and draw a new round. This "
-        "invalidates every link already handed out and deletes every wish "
-        "already submitted.",
+        help="Discard this seed's stored round and draw it again, deleting "
+        "every wish already submitted. Note it only invalidates the links "
+        "already handed out if the seed also changes, since the seed fixes "
+        "the round.",
     )
 
     return parser
@@ -173,7 +174,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    state_path = Path(args.state_file) if args.state_file else None
+    # One state file per seed, so a run without --seed never adopts an earlier
+    # round: a fresh random seed names a file that does not exist yet.
+    state_path = (
+        state_path_for(Path(args.state_dir), args.seed) if args.state_dir else None
+    )
 
     try:
         store = Store.start(

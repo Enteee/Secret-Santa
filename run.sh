@@ -73,5 +73,5 @@ docker run \
       --port "${PORT}" \
       --tls-cert "/cert" \
       --tls-key "/key" \
-      --state-file "/state/wishes.json" \
+      --state-dir "/state" \
       "$@"

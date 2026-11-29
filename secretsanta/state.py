@@ -99,6 +99,16 @@ def make_secret(seed: int, key: str) -> str:
     return "".join(chars)
 
 
+def state_path_for(directory: Path, seed: int) -> Path:
+    """One state file per seed.
+
+    Naming the file after the seed is what makes a run without --seed start
+    clean: a fresh random seed names a file that does not exist yet, so there is
+    no previous round to adopt.
+    """
+    return directory / f"round-{seed}.json"
+
+
 def _build_round(names: list[str], seed: int) -> list[Participant]:
     keys = roster_keys(names)
     n = len(keys)
@@ -340,7 +350,9 @@ class Store:
             return
         path = self.path
         directory = path.parent if str(path.parent) else Path(".")
-        directory.mkdir(parents=True, exist_ok=True)
+        # 0700 on creation: this directory holds rounds full of secrets. Only
+        # applied when we create it; an existing directory is left alone.
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
 
         blob = json.dumps(self.as_dict(), ensure_ascii=False, indent=2, sort_keys=True)
         # mkstemp in the *target's own directory*: os.replace is atomic only

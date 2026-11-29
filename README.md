@@ -69,9 +69,10 @@ From a `devenv` shell you can also use the `santa` helper, or `python -m secrets
 - `--tls-cert` - Path to a TLS certificate for HTTPS.
 - `--tls-key` - Path to a TLS key. If cert and key are not both given, a throwaway
   self-signed certificate is generated at startup and browsers will warn.
-- `--state-file` - JSON file holding the assignment and all wishlists. Without it
-  nothing is persisted and a restart invalidates every link. **The file contains
-  every participant's secret - treat it as a credential store.**
+- `--state-dir` - Directory holding **one state file per seed**, named
+  `round-<seed>.json`, with that round's assignment and wishlists. Without it nothing
+  is persisted and a restart invalidates every link. **These files contain every
+  participant's secret - treat the directory as a credential store.**
 - `--new-round` - Discard an existing state file and draw again, deleting all
   wishes. Note it only invalidates the distributed links if the seed also changes
   (see below).
@@ -86,7 +87,7 @@ From a `devenv` shell you can also use the `santa` helper, or `python -m secrets
   the links. It is printed to stdout on startup, so it lands in your terminal
   scrollback and in `docker logs`.
 
-  A seed cannot restore submitted *wishes* - only `--state-file` does that.
+  A seed cannot restore submitted *wishes* - only `--state-dir` does that.
 
 #### Example
 
@@ -132,7 +133,7 @@ The script uses the following environment variables, with default values if not 
 - `TLS_CERT` - Path to the TLS certificate file. Default: `./cert.pem`.
 - `TLS_KEY` - Path to the TLS key file. Default: `./key.pem`.
 - `PORT` - The port the web server will use. Default: `42418`.
-- `STATE_DIR` - Host directory holding `wishes.json`. Default: `./state`, created if missing.
+- `STATE_DIR` - Host directory holding the per-seed state files. Default: `./state`, created if missing.
 
 The script will check that `TLS_CERT` and `TLS_KEY` exist. If not, it will exit with an error.
 
@@ -141,7 +142,7 @@ the file is replaced atomically via `os.replace()`, and renaming over a bind-mou
 file fails with `EBUSY`.
 
 The container runs as the invoking user (`--user "$(id -u):$(id -g)"`), so
-`wishes.json` ends up owned by you and mode `0600` - readable and removable without
+state files end up owned by you and mode `0600` - readable and removable without
 `sudo`. Nothing in the container needs root; the port is unprivileged.
 
 If an earlier version left you with a root-owned `state/`, take it back once with:
@@ -202,16 +203,23 @@ have submitted.
 
 ### Restart behaviour
 
-With `--state-file`, restarting with the **same set of participants** reuses the
-stored assignment, secrets and wishes - every link already handed out keeps working.
-The name list may be given in a different order. Adding or removing a participant
-makes the tool refuse to start, rather than silently invalidating every distributed
-link; use `--new-round` if that is really what you want.
+State is kept **per seed**: `--state-dir` holds one `round-<seed>.json` per round,
+and the seed decides which one a run uses.
 
-Without a state file, passing the same `--seed` reproduces the same links and the
-same assignment, so the round itself survives a restart - but every submitted wish
-is lost, because nothing was written down. Use `--state-file` for a real exchange
-and treat the seed as a convenience for testing.
+- **With `--seed`** - the run resumes exactly that round. The stored assignment,
+  secrets and wishes are reused, so every link already handed out keeps working. The
+  name list may be given in a different order.
+- **Without `--seed`** - the seed is random, so it names a file that does not exist
+  yet and the run **always starts a fresh round**. It never adopts an earlier one.
+- Rounds therefore coexist. Delete `round-<seed>.json` to discard one.
+
+Adding or removing a participant from a stored round makes the tool refuse to start,
+rather than silently invalidating every distributed link; use `--new-round` if that
+is really what you want.
+
+Without a state directory, passing the same `--seed` still reproduces the same links
+and assignment, so the round survives a restart - but every submitted wish is lost,
+because nothing was written down. Use `--state-dir` for a real exchange.
 
 ## API
 
