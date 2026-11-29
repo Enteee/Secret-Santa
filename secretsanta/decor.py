@@ -30,6 +30,9 @@ CSS = """
   will-change:transform;
   animation:sleigh-fly var(--dur) linear var(--delay) infinite;
   opacity:.95;
+  /* Parcels fall past the bottom of the viewBox; an SVG clips to it by
+     default, which would cut them off at a hard line mid-drop. */
+  overflow:visible;
 }
 /* A diagonal, with a slight arc through the middle so it reads as flight
    rather than a slide. scaleX flips the artwork when travelling left. */
@@ -38,6 +41,36 @@ CSS = """
   50% {transform:translate(var(--xm),var(--ym)) scaleX(var(--flip))}
   100%{transform:translate(var(--x1),var(--y1)) scaleX(var(--flip))}
 }
+
+/* Sub-animations. Each part moves on its own clock so the whole thing does not
+   pulse in lockstep. transform-box:fill-box makes transform-origin resolve
+   against the shape itself rather than the SVG viewport. */
+.sleigh .leg{transform-box:fill-box;transform-origin:top center}
+.sleigh .leg-a{animation:leg-swing .42s ease-in-out infinite alternate}
+.sleigh .leg-b{animation:leg-swing .42s ease-in-out infinite alternate-reverse}
+@keyframes leg-swing{from{transform:rotate(-15deg)}to{transform:rotate(15deg)}}
+
+.sleigh .santa{transform-box:fill-box;transform-origin:center bottom;
+  animation:santa-bob 1.1s ease-in-out infinite alternate}
+@keyframes santa-bob{from{transform:translateY(0) rotate(-1.4deg)}
+                     to{transform:translateY(-2.2px) rotate(1.4deg)}}
+
+.sleigh .rig{transform-box:fill-box;transform-origin:center;
+  animation:rig-bob 1.7s ease-in-out infinite alternate}
+@keyframes rig-bob{from{transform:translateY(1.1px)}to{transform:translateY(-1.1px)}}
+
+/* Parcels tumbling out of the sack, each on its own stagger. */
+.sleigh .parcel{transform-box:fill-box;transform-origin:center;opacity:0;
+  animation:parcel-drop 3.4s cubic-bezier(.35,0,.7,1) infinite}
+.sleigh .parcel-2{animation-delay:1.1s}
+.sleigh .parcel-3{animation-delay:2.3s}
+@keyframes parcel-drop{
+  0%  {opacity:0;transform:translate(0,0) rotate(0deg)}
+  8%  {opacity:1}
+  80% {opacity:1}
+  100%{opacity:0;transform:translate(-34px,190px) rotate(260deg)}
+}
+
 @media (prefers-reduced-motion:reduce){
   .sleigh{display:none}
 }
@@ -46,53 +79,89 @@ CSS = """
 #: Santa on a sledge behind a reindeer. Drawn facing right; see the module
 #: docstring before moving anything.
 _SVG = """
-<svg class="sleigh" aria-hidden="true" focusable="false" viewBox="0 0 230 100"
+<svg class="sleigh" aria-hidden="true" focusable="false" viewBox="0 0 240 104"
      xmlns="http://www.w3.org/2000/svg" style="{style}">
-  <g stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
-    <!-- sack, at the back of the sledge -->
-    <path d="M20 52 C16 38 24 30 34 32 C44 34 46 48 42 52 Z"
+  <g class="rig" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+    <!-- sack, riding at the back of the sledge -->
+    <path d="M18 54 C14 40 22 32 32 34 C42 36 44 50 40 54 Z"
           fill="#2e7d32" stroke="#1b5e20"/>
-    <!-- sledge body and runner, front curling up on the right -->
-    <path d="M16 50 L92 50 C94 62 88 70 78 70 L26 70 C18 70 14 60 16 50 Z"
+    <path d="M24 34 C28 30 34 31 36 35" fill="none" stroke="#1b5e20"/>
+    <!-- sledge: body, then the runner curling up at the front (right) -->
+    <path d="M12 52 L90 52 C92 64 86 72 76 72 L24 72 C16 72 10 62 12 52 Z"
           fill="#c0392b" stroke="#7d2318"/>
-    <path d="M14 78 L92 78 C104 78 108 70 104 62" fill="none" stroke="#b8860b"
-          stroke-width="3.2"/>
-    <path d="M26 70 L26 78 M78 70 L78 78" stroke="#b8860b" stroke-width="3.2"/>
-    <!-- santa: coat, belt, arm holding the reins, beard, face, hat -->
-    <path d="M52 50 C50 36 56 28 64 28 C72 28 78 36 76 50 Z"
+    <path d="M14 52 L88 52" stroke="#e8694f" stroke-width="2.6"/>
+    <path d="M10 82 L90 82 C104 82 108 72 102 64" fill="none" stroke="#c9961f"
+          stroke-width="3.4"/>
+    <path d="M26 72 L26 82 M76 72 L76 82" stroke="#c9961f" stroke-width="3.4"/>
+    <!-- santa: coat, belt, arm on the reins, beard, face, hat -->
+    <g class="santa">
+    <path d="M50 52 C48 38 55 30 63 30 C71 30 78 38 76 52 Z"
           fill="#d2392b" stroke="#8e2018"/>
-    <path d="M52 44 L76 44" stroke="#2b2b2b" stroke-width="3"/>
-    <path d="M74 34 C84 33 90 36 96 40" fill="none" stroke="#d2392b"
-          stroke-width="5.5"/>
-    <path d="M74 34 C84 33 90 36 96 40" fill="none" stroke="#8e2018"
-          stroke-width="1.2"/>
-    <ellipse cx="66" cy="22" rx="6.5" ry="6" fill="#f3d2a7" stroke="#c8a176"/>
-    <path d="M59 24 C60 33 72 33 73 24 C69 28 63 28 59 24 Z"
+    <path d="M50 46 L76 46" stroke="#2b2b2b" stroke-width="3.2"/>
+    <path d="M74 36 C83 34 89 37 95 41" fill="none" stroke="#d2392b"
+          stroke-width="6"/>
+    <ellipse cx="65" cy="23" rx="6.5" ry="6" fill="#f3d2a7" stroke="#c8a176"/>
+    <path d="M58 25 C59 34 71 34 72 25 C68 29 62 29 58 25 Z"
           fill="#f7f3e8" stroke="#cfcabc"/>
-    <path d="M57 16 C58 8 65 4 71 6 C77 8 78 13 76 17 Z"
+    <path d="M56 17 C57 8 64 4 70 6 C76 8 77 14 75 18 Z"
           fill="#d2392b" stroke="#8e2018"/>
-    <path d="M56 17 L77 17" stroke="#f7f3e8" stroke-width="3.6"/>
-    <circle cx="78" cy="7" r="3.4" fill="#f7f3e8" stroke="#cfcabc"/>
-    <!-- reins, from santa's hand to the harness -->
-    <path d="M96 40 C118 30 140 28 168 36" fill="none" stroke="#6b4a2f"
+    <path d="M55 18 L76 18" stroke="#f7f3e8" stroke-width="3.6"/>
+    <circle cx="77" cy="7" r="3.4" fill="#f7f3e8" stroke="#cfcabc"/>
+    </g>
+    <!-- parcels tumbling out of the sack -->
+    <g>
+      <g class="parcel parcel-1">
+        <rect x="34" y="40" width="11" height="10" rx="2" fill="#e8c35a"
+              stroke="#b08c22"/>
+        <path d="M39.5 40 L39.5 50 M34 45 L45 45" stroke="#b03a2e"
+              stroke-width="1.8"/>
+      </g>
+      <g class="parcel parcel-2">
+        <rect x="30" y="42" width="9" height="9" rx="2" fill="#4a90d9"
+              stroke="#2c6cb0"/>
+        <path d="M34.5 42 L34.5 51 M30 46.5 L39 46.5" stroke="#f7f3e8"
+              stroke-width="1.6"/>
+      </g>
+      <g class="parcel parcel-3">
+        <rect x="37" y="43" width="10" height="9" rx="2" fill="#f7f3e8"
+              stroke="#c0392b"/>
+        <path d="M42 43 L42 52 M37 47.5 L47 47.5" stroke="#2e7d32"
+              stroke-width="1.7"/>
+      </g>
+    </g>
+    <!-- reins, hand to harness -->
+    <path d="M95 41 C120 32 150 34 186 46" fill="none" stroke="#6b4a2f"
           stroke-width="1.8"/>
-    <!-- reindeer: tail, body, legs, neck, head, antlers, nose -->
-    <path d="M130 50 C122 46 118 50 120 56" fill="none" stroke="#5d3c1f"
-          stroke-width="2.4"/>
-    <ellipse cx="158" cy="58" rx="28" ry="13" fill="#8b5e34" stroke="#5d3c1f"/>
-    <path d="M140 70 L134 88 M152 71 L149 89 M170 71 L174 89 M181 69 L188 86"
-          fill="none" stroke="#5d3c1f" stroke-width="2.6"/>
-    <path d="M178 50 C186 40 190 34 190 28 L198 28 C198 36 196 44 188 52 Z"
+    <!-- reindeer, mid-gallop: hind legs trailing, forelegs reaching -->
+    <path d="M151 52 C145 49 143 45 146 42" fill="none" stroke="#5d3c1f"
+          stroke-width="3.4"/>
+    <path d="M150 60 C148 46 161 40 175 40 C189 40 197 46 197 55
+             C197 64 187 70 172 70 C159 70 152 68 150 60 Z"
           fill="#8b5e34" stroke="#5d3c1f"/>
-    <ellipse cx="200" cy="25" rx="12" ry="8.5" fill="#8b5e34" stroke="#5d3c1f"/>
-    <path d="M191 17 C188 9 183 6 179 8 M191 17 C192 10 190 6 186 4"
+    <path class="leg leg-a" d="M159 67 C151 75 144 79 137 80" fill="none"
+          stroke="#7a5130" stroke-width="4.2"/>
+    <path class="leg leg-b" d="M163 69 C158 78 155 85 156 91" fill="none"
+          stroke="#5d3c1f" stroke-width="4.2"/>
+    <path class="leg leg-b" d="M188 64 C195 72 201 77 208 79" fill="none"
+          stroke="#7a5130" stroke-width="4.2"/>
+    <path class="leg leg-a" d="M183 68 C186 77 189 84 194 89" fill="none"
+          stroke="#5d3c1f" stroke-width="4.2"/>
+    <path d="M190 48 C196 40 200 34 203 30" fill="none" stroke="#5d3c1f"
+          stroke-width="9"/>
+    <path d="M190 48 C196 40 200 34 203 30" fill="none" stroke="#8b5e34"
+          stroke-width="6"/>
+    <path d="M186 44 C189 50 192 53 196 54" fill="none" stroke="#7d2318"
+          stroke-width="2.6"/>
+    <path d="M198 36 C204 26 216 26 221 32 C225 37 222 44 215 45
+             C208 46 201 42 198 36 Z" fill="#8b5e34" stroke="#5d3c1f"/>
+    <path d="M205 26 C203 18 198 14 194 15 M205 26 C207 19 206 14 203 11"
           fill="none" stroke="#5d3c1f" stroke-width="2.4"/>
-    <path d="M201 15 C200 7 204 3 209 4 M201 15 C204 9 208 7 212 8"
+    <path d="M213 25 C213 17 217 13 222 14 M213 25 C216 19 221 16 225 17"
           fill="none" stroke="#5d3c1f" stroke-width="2.4"/>
-    <ellipse cx="193" cy="20" rx="3.2" ry="4.4" fill="#7a5130" stroke="#5d3c1f"
-             stroke-width="1.4"/>
-    <circle cx="202" cy="22" r="1.6" fill="#0d1b2a" stroke="none"/>
-    <circle cx="211" cy="27" r="4" fill="#d2392b" stroke="#a02a1f"/>
+    <path d="M200 29 C196 25 194 27 195 31 C196 34 199 34 201 32 Z"
+          fill="#7a5130" stroke="#5d3c1f" stroke-width="1.4"/>
+    <circle cx="211" cy="33" r="1.7" fill="#0d1b2a" stroke="none"/>
+    <circle cx="223" cy="38" r="4.2" fill="#e03a2b" stroke="#a02a1f"/>
   </g>
 </svg>
 """
@@ -132,6 +201,45 @@ def _flight_style() -> str:
             f"--flip:{1 if rightwards else -1}",
         )
     )
+
+
+#: Re-rolls the flight on every lap. The server randomises the first pass, but
+#: a CSS animation then repeats it forever -- so without this the sleigh really
+#: does take the identical path every time. Served appended to the page script.
+JS = """(function () {
+  "use strict";
+  var sleigh = document.querySelector(".sleigh");
+  if (!sleigh) { return; }
+
+  function pick(lo, hi) { return lo + Math.floor(Math.random() * (hi - lo + 1)); }
+
+  function reroll() {
+    var rightwards = Math.random() < 0.5;
+    var descending = Math.random() < 0.5;
+    var high = pick(2, 26);
+    var low = pick(46, 76);
+    var y0 = descending ? high : low;
+    var y1 = descending ? low : high;
+    var style = sleigh.style;
+    style.setProperty("--x0", rightwards ? "-32vw" : "128vw");
+    style.setProperty("--x1", rightwards ? "128vw" : "-32vw");
+    style.setProperty("--xm", pick(38, 58) + "vw");
+    style.setProperty("--y0", y0 + "vh");
+    style.setProperty("--ym", Math.max(0, ((y0 + y1) / 2 | 0) - pick(4, 12)) + "vh");
+    style.setProperty("--y1", y1 + "vh");
+    style.setProperty("--dur", pick(14, 34) + "s");
+    style.setProperty("--w", pick(110, 190) + "px");
+    style.setProperty("--flip", rightwards ? "1" : "-1");
+    /* The delay only applies to the first run; clear it so later laps start
+       immediately rather than re-waiting the server's negative offset. */
+    style.setProperty("--delay", "0s");
+  }
+
+  sleigh.addEventListener("animationiteration", function (event) {
+    if (event.animationName === "sleigh-fly") { reroll(); }
+  });
+})();
+"""
 
 
 def santa_markup() -> Markup:

@@ -22,10 +22,19 @@ in
       httpx # FastAPI's TestClient transport
       pytest
       ipdb
+      # Visual verification: inspecting rendered HTML as a string cannot catch
+      # "the santa flies backwards". Dev-only -- deliberately NOT in
+      # derivation.nix, so it stays out of the package and the container.
+      playwright
     ]))
     # The repo is black-formatted; see the "format code with black" commit.
     pkgs.black
   ];
+
+  # Nixpkgs ships the browsers separately from the Python package, and
+  # playwright must be told where they are instead of downloading them.
+  env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
+  env.PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
 
   scripts = {
     # Run the server straight from the working tree.
