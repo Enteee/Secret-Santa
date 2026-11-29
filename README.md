@@ -69,11 +69,21 @@ From a `devenv` shell you can also use the `santa` helper, or `python -m secrets
 - `--state-file` - JSON file holding the assignment and all wishlists. Without it
   nothing is persisted and a restart invalidates every link. **The file contains
   every participant's secret - treat it as a credential store.**
-- `--new-round` - Discard an existing state file and assign anew. This invalidates
-  all previously distributed links and deletes all wishes.
-- `--seed` - Fixes the *assignment* when a round is first generated. Secrets
-  themselves are cryptographically random, so reproducibility across restarts comes
-  from `--state-file`, not from the seed.
+- `--new-round` - Discard an existing state file and draw again, deleting all
+  wishes. Note it only invalidates the distributed links if the seed also changes
+  (see below).
+- `--seed` - Fixes the entire round. The same seed and the same participants
+  reproduce the same assignment **and the same links**, in whatever order the names
+  are given. Defaults to 128 fresh random bits, so links are unpredictable unless
+  you pin the seed yourself.
+
+  **The seed is a master secret.** Anyone who learns it can derive every
+  participant's link, and a link is a write capability - it permanently locks that
+  person's wishlist and reveals their santee's wishes. Guard the seed as closely as
+  the links. It is printed to stdout on startup, so it lands in your terminal
+  scrollback and in `docker logs`.
+
+  A seed cannot restore submitted *wishes* - only `--state-file` does that.
 
 #### Example
 
@@ -161,6 +171,11 @@ The name list may be given in a different order. Adding or removing a participan
 makes the tool refuse to start, rather than silently invalidating every distributed
 link; use `--new-round` if that is really what you want.
 
+Without a state file, passing the same `--seed` reproduces the same links and the
+same assignment, so the round itself survives a restart - but every submitted wish
+is lost, because nothing was written down. Use `--state-file` for a real exchange
+and treat the seed as a convenience for testing.
+
 ## API
 
 The HTTP API is documented and browsable:
@@ -185,7 +200,8 @@ This started life as a tool for a LAN evening. If you expose it publicly, be awa
 - **Behind a reverse proxy**, pass uvicorn's `--proxy-headers` /
   `--forwarded-allow-ips`, or logs will show the proxy's address.
 - **Secret links appear in logs.** Access logs, `docker logs` and the state file are
-  all credential stores; protect them accordingly.
+  all credential stores; protect them accordingly. So is the **seed**, which is
+  printed on startup and derives every link.
 - **There is no rate limiting.** Secrets carry ~89 bits of entropy so guessing is
   impractical, but a leaked link grants full access to that participant's page.
 

@@ -37,15 +37,39 @@ def test_roster_keys_numbers_duplicates_by_position():
 
 
 def test_make_secret_is_fifteen_base62_characters():
-    s = make_secret()
+    s = make_secret(1, "Alice#0")
     assert len(s) == 15
     assert set(s) <= BASE62
 
 
-def test_make_secret_does_not_repeat():
-    """A collision would hand one participant another's write capability; with
-    ~89 bits of entropy 1000 draws must all be distinct."""
-    assert len({make_secret() for _ in range(1000)}) == 1000
+def test_make_secret_is_deterministic_in_seed_and_key():
+    """The point of seed-derived secrets: same inputs, same link."""
+    assert make_secret(7, "Alice#0") == make_secret(7, "Alice#0")
+    assert make_secret(7, "Alice#0") != make_secret(8, "Alice#0")
+    assert make_secret(7, "Alice#0") != make_secret(7, "Alice#1")
+
+
+def test_make_secret_does_not_repeat_across_keys_or_seeds():
+    """A collision would hand one participant another's write capability."""
+    many = {make_secret(seed, f"P#{i}") for seed in range(40) for i in range(25)}
+    assert len(many) == 1000
+
+
+def test_one_secret_does_not_reveal_another():
+    """Keyed hash, not a shared PRNG stream.
+
+    With sequential draws from one seeded Mersenne Twister, a leaked secret
+    (or the printed seed) exposes every other secret. Derivation is keyed per
+    participant instead, so neighbouring keys produce unrelated output.
+    """
+    a = make_secret(7, "Alice#0")
+    b = make_secret(7, "Alice#1")
+    shared_prefix = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        shared_prefix += 1
+    assert shared_prefix < 4  # no structural relationship between the two
 
 
 # -- the round -------------------------------------------------------------
@@ -86,14 +110,37 @@ def test_view_does_not_alias_the_stored_wish_list(store):
     assert p.wishes == ["Wollsocken"]
 
 
-def test_same_seed_gives_the_same_assignment_but_fresh_secrets():
+def test_same_seed_reproduces_the_whole_round():
     a = Store.start(NAMES4, seed=7)
     b = Store.start(NAMES4, seed=7)
     assert {p.key: p.recipient for p in a.participants} == {
         p.key: p.recipient for p in b.participants
     }
-    # Secrets come from `secrets`, not from the seeded PRNG, so they must NOT
-    # be reproducible -- the seed is printed to stdout.
+    # Links too, so a round can be re-created without a state file.
+    assert {p.key: p.secret for p in a.participants} == {
+        p.key: p.secret for p in b.participants
+    }
+
+
+def test_argv_order_does_not_change_the_round():
+    """Seed + the *set* of names determines everything.
+
+    Without this, retyping the roster in a different order would keep every
+    link valid while silently repointing it at a different recipient.
+    """
+    a = Store.start(["Alice", "Bob", "Carol"], seed=7)
+    b = Store.start(["Carol", "Alice", "Bob"], seed=7)
+    assert {p.key: p.secret for p in a.participants} == {
+        p.key: p.secret for p in b.participants
+    }
+    assert {p.key: p.recipient for p in a.participants} == {
+        p.key: p.recipient for p in b.participants
+    }
+
+
+def test_a_different_seed_gives_different_links():
+    a = Store.start(NAMES4, seed=7)
+    b = Store.start(NAMES4, seed=8)
     assert {p.secret for p in a.participants}.isdisjoint(
         {p.secret for p in b.participants}
     )
@@ -270,7 +317,7 @@ def test_reload_with_a_different_roster_refuses(tmp_path, names):
     assert path.read_text(encoding="utf-8") == before, "a refused load must not write"
 
 
-def test_new_round_discards_the_old_state(tmp_path):
+def test_new_round_discards_the_wishes(tmp_path):
     path = tmp_path / "wishes.json"
     first = Store.start(NAMES3, seed=5, path=path)
     old_secrets = {p.secret for p in first.participants}
@@ -278,14 +325,26 @@ def test_new_round_discards_the_old_state(tmp_path):
 
     second = Store.start(NAMES3, seed=5, path=path, new_round=True)
 
-    assert {p.secret for p in second.participants}.isdisjoint(old_secrets)
     assert all(p.submitted is False for p in second.participants)
     assert all(p.wishes == [] for p in second.participants)
+    # Reusing the same seed deliberately reproduces the SAME links: the round is
+    # a function of the seed, so --new-round with an explicit --seed resets the
+    # wishes without invalidating anything already handed out. Pass a different
+    # seed (or omit --seed for a random one) to actually retire the old links.
+    assert {p.secret for p in second.participants} == old_secrets
     # And the discard is persisted, not just in memory.
     third = Store.start(NAMES3, seed=5, path=path)
-    assert {p.secret for p in third.participants} == {
-        p.secret for p in second.participants
-    }
+    assert all(p.wishes == [] for p in third.participants)
+
+
+def test_new_round_with_a_different_seed_retires_the_old_links(tmp_path):
+    path = tmp_path / "wishes.json"
+    first = Store.start(NAMES3, seed=5, path=path)
+    old_secrets = {p.secret for p in first.participants}
+
+    second = Store.start(NAMES3, seed=6, path=path, new_round=True)
+
+    assert {p.secret for p in second.participants}.isdisjoint(old_secrets)
 
 
 def test_new_round_works_when_no_file_exists_yet(tmp_path):

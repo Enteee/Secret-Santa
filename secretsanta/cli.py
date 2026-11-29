@@ -72,10 +72,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--seed",
         type=int,
         default=secrets.randbits(128),
-        help="Fixes the assignment when a round is first generated. It does NOT "
-        "fix the secrets: those are cryptographically random, and "
-        "reproducibility across restarts comes from --state-file, not from "
-        "this seed.",
+        help="Fixes the whole round: the same seed and the same participants "
+        "reproduce the same assignment AND the same links, whatever order the "
+        "names are given in. Defaults to 128 fresh random bits. MASTER SECRET: "
+        "anyone who learns the seed can derive every participant's link, so "
+        "treat it as sensitive as the links themselves. Note that a seed cannot "
+        "restore submitted wishes -- only --state-file does that.",
     )
 
     parser.add_argument(
@@ -194,7 +196,9 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
-    print(f"Random Seed: {args.seed}")
+    # Labelled, not bare: the seed now derives every link, so an operator who
+    # pastes this line into a chat has leaked the whole round.
+    print(f"Seed (MASTER SECRET -- derives every link below): {args.seed}")
     if state_path is not None:
         print(f"State file: {state_path}")
     for line in store.links(args.print_host, args.port):

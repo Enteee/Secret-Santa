@@ -1,9 +1,15 @@
 """The round: identities, assignments, secrets, and the state file.
 
-Reproducibility across restarts comes from the state file, not from the PRNG --
-which is why the secrets can be (and are) cryptographically random.
+A round is a pure function of ``--seed`` and the *set* of participants: the same
+seed reproduces the same assignment and the same links, regardless of the order
+the names were typed in. The state file is still the better way to survive a
+restart, because it also preserves the wishes -- which no seed can.
+
+Because the seed reproduces every link, the seed is a master secret. See
+``make_secret``.
 """
 
+import hashlib
 import json
 import os
 import random
@@ -23,6 +29,9 @@ STATE_VERSION = 1
 
 SECRET_LEN = 15
 SECRET_ALPHABET = string.ascii_letters + string.digits
+# blake2b personalisation, max 16 bytes. Domain-separates secret derivation so
+# the same seed could safely key something else later.
+_SECRET_PERSON = b"secretsanta/v1"
 
 
 class AlreadySubmitted(Exception):
@@ -58,32 +67,62 @@ def roster_keys(names: list[str]) -> list[str]:
     return keys
 
 
-def make_secret() -> str:
-    """A secret is a write capability (it locks a wishlist forever), so it must
-    be cryptographically random -- not drawn from the ``--seed``ed Mersenne
-    Twister, whose seed is printed to stdout."""
-    return "".join(secrets.choice(SECRET_ALPHABET) for _ in range(SECRET_LEN))
+def make_secret(seed: int, key: str) -> str:
+    """Derive one participant's secret from the seed and their roster key.
+
+    Deterministic on purpose: the same ``--seed`` and the same roster reproduce
+    the exact same links, so a round can be re-created without a state file.
+
+    Derived through a *keyed hash* rather than sequential draws from one PRNG
+    stream, which matters because a secret is a write capability -- it locks a
+    wishlist forever. With a shared Mersenne Twister stream, one leaked secret
+    (plus the printed seed, or enough observed output) reveals all the others;
+    with blake2b keyed on the seed, each secret is independent of every other.
+
+    The seed itself is therefore a master secret: it derives every link. Do not
+    paste it anywhere you would not paste the links themselves.
+    """
+    seed_key = hashlib.blake2b(
+        repr(seed).encode("utf-8"), digest_size=64, person=_SECRET_PERSON
+    ).digest()
+    digest = hashlib.blake2b(
+        key.encode("utf-8"), key=seed_key, digest_size=32, person=_SECRET_PERSON
+    ).digest()
+    # 256 bits of digest down to 15 base62 characters (~89 bits); the resulting
+    # modulo bias is on the order of 2**-160 and irrelevant here.
+    value = int.from_bytes(digest, "big")
+    base = len(SECRET_ALPHABET)
+    chars = []
+    for _ in range(SECRET_LEN):
+        value, remainder = divmod(value, base)
+        chars.append(SECRET_ALPHABET[remainder])
+    return "".join(chars)
 
 
 def _build_round(names: list[str], seed: int) -> list[Participant]:
     keys = roster_keys(names)
     n = len(keys)
-    # Shuffle *indices*, not names: argv position (and therefore the key)
-    # survives, while a given seed still yields the same cycle as before.
-    # A local Random instead of random.seed(), which mutates global state.
-    order = list(range(n))
-    random.Random(seed).shuffle(order)
 
-    # One Hamiltonian cycle: order[i] gives to order[i+1], so nobody draws
+    # Shuffle the *sorted keys*, so the cycle is a function of the seed and the
+    # set of participants only -- never of argv order. That matters now that
+    # secrets are seed-derived: the same seed reproduces the same links, so if
+    # the assignment still depended on argv order, retyping the roster in a
+    # different order would leave every link working while silently pointing it
+    # at a different recipient. A local Random instead of random.seed(), which
+    # would mutate global state.
+    cycle = sorted(keys)
+    random.Random(seed).shuffle(cycle)
+
+    # One Hamiltonian cycle: cycle[i] gives to cycle[i+1], so nobody draws
     # themselves (n == 1 is the degenerate exception and cannot be helped).
-    recipient_of_index = {order[i]: order[(i + 1) % n] for i in range(n)}
+    recipient_of_key = {cycle[i]: cycle[(i + 1) % n] for i in range(n)}
 
     return [
         Participant(
             key=keys[i],
             name=names[i],
-            secret=make_secret(),
-            recipient=keys[recipient_of_index[i]],
+            secret=make_secret(seed, keys[i]),
+            recipient=recipient_of_key[keys[i]],
             submitted=False,
             wishes=[],
         )
