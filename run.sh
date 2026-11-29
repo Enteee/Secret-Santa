@@ -25,7 +25,26 @@ STATE_DIR="${STATE_DIR:-./state}"
 mkdir -p "${STATE_DIR}"
 STATE_DIR=$(realpath "${STATE_DIR}")
 
-IMAGE="$(docker build -q "${SCRIPT_DIR}")"
+# Built by Nix (container.nix), not by a Dockerfile: the image is just the
+# runtime closure, so it is ~6x smaller and nothing is compiled in a container.
+#
+# Built through devenv rather than `nix-build container.nix` on purpose. devenv
+# holds its nixpkgs in the devenv profile, which is a GC root; a bare
+# builtins.fetchTarball result is not, so on a machine under disk pressure
+# (nix's min-free auto-GC) it can be collected mid-build. Going through devenv
+# also means one nixpkgs instance instead of two, so the image is not built
+# twice. Without devenv: nix-build container.nix && docker load -i result.
+IMAGE_TAR="$(cd "${SCRIPT_DIR}" && devenv build outputs.container \
+  | grep -oE '/nix/store/[^"]+')"
+if [ -z "${IMAGE_TAR}" ]; then
+  1>&2 echo "devenv build outputs.container produced no store path"
+  exit 1
+fi
+IMAGE="$(docker load -i "${IMAGE_TAR}" | sed -n 's/^Loaded image: //p' | head -1)"
+if [ -z "${IMAGE}" ]; then
+  1>&2 echo "could not determine the loaded image name"
+  exit 1
+fi
 
 
 docker run \

@@ -16,7 +16,7 @@ This Secret Santa tool assigns each participant a gift recipient and provides th
 
 - **Python 3.11+**
 - **FastAPI**, **Pydantic**, **uvicorn**, **Jinja2**, **python-multipart**, **cryptography**
-- **Docker** (if using `run.sh`)
+- **Docker** and **[devenv](https://devenv.sh)** (if using `run.sh`: the container image is built by Nix through devenv, not from a Dockerfile)
 - **[devenv](https://devenv.sh)** (optional, for a reproducible development environment)
 
 The `devenv` shell below provides all of these. Otherwise:
@@ -41,7 +41,10 @@ Exact dependency versions are pinned in `devenv.lock`, so everyone gets the same
 
 If you also use [`direnv`](https://direnv.net/docs/installation.html), run `direnv allow` once and the environment loads automatically whenever you enter the directory.
 
-To build the installable package - the same derivation (`derivation.nix`) that the Dockerfile installs - run `devenv build outputs.secret-santa`.
+To build the installable package run `devenv build outputs.secret-santa`, and to
+build the container image run `devenv build outputs.container` - or `container-load`
+to build it and load it straight into Docker. Both come from the same
+`derivation.nix` and the same pinned nixpkgs as the dev shell.
 
 ## Usage
 
@@ -97,7 +100,22 @@ This will generate and print unique links for each participant, displaying their
 
 ### Using the `run.sh` Script
 
-The `run.sh` script simplifies deployment by using Docker to create and run a containerized instance of the Secret Santa tool. This script is designed for secure HTTPS deployments with TLS.
+The `run.sh` script simplifies deployment by building the container image with Nix,
+loading it into Docker and running it. This script is designed for secure HTTPS
+deployments with TLS.
+
+There is no Dockerfile. The image is defined in `container.nix` via
+`dockerTools.buildLayeredImage`, so it contains only the runtime closure of the
+package - no Nix daemon, no build dependencies - and nothing is fetched or compiled
+inside a container. That is **257 MB** against the **1.56 GB** the previous
+`FROM nixos/nix` Dockerfile produced, and it reuses the one nixpkgs pin from
+`devenv.lock`.
+
+`run.sh` builds it with `devenv build outputs.container` rather than
+`nix-build container.nix`, because devenv keeps its nixpkgs in the devenv profile -
+a GC root. A bare `builtins.fetchTarball` result is not rooted, so on a machine
+under disk pressure (Nix's `min-free` auto-GC) it can be collected mid-build. If you
+do not have devenv, `nix-build container.nix && docker load -i result` works too.
 
 #### Usage
 
@@ -130,7 +148,13 @@ To run the tool with three participants (`Alice`, `Bob`, and `Charlie`), using `
 ./run.sh Alice Bob Charlie
 ```
 
-This command builds a Docker image and starts a containerized web server that listens on the specified port (`42418` by default). Each participant receives a unique link to their assignment page on the secure HTTPS server.
+This command builds the image with Nix, loads it into Docker and starts a
+containerized web server listening on the specified port (`42418` by default). Each
+participant receives a unique link to their assignment page on the secure HTTPS
+server.
+
+The image includes BusyBox, so `docker exec <container> sh` works when you need to
+look inside a running container.
 
 ### Output
 

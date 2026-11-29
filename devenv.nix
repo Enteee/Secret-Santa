@@ -4,6 +4,7 @@ let
   # devenv's own pinned pkgs -- NOT `import <nixpkgs> {}`, so the package we build
   # here is the same one `nix-build` produces.
   secret-santa = pkgs.callPackage ./derivation.nix { };
+  container = import ./container.nix { inherit pkgs secret-santa; };
 in
 {
   name = "secret-santa";
@@ -31,6 +32,14 @@ in
     santa.exec = ''exec python -m secretsanta "$@"'';
     fmt.exec = ''exec black "$DEVENV_ROOT"'';
     test.exec = ''exec pytest "$DEVENV_ROOT" "$@"'';
+    # Build the OCI image with Nix and load it into Docker. Shelling out to
+    # nix-build rather than interpolating the image derivation keeps it out of
+    # the shell's own closure -- otherwise entering the shell would build it.
+    container-load.exec = ''
+      set -euo pipefail
+      image=$(nix-build "$DEVENV_ROOT/container.nix" --no-out-link)
+      exec docker load -i "$image"
+    '';
   };
 
   enterShell = ''
@@ -38,6 +47,8 @@ in
   '';
 
   # `devenv build outputs.secret-santa` builds the installable package -- the
-  # same derivation the Dockerfile installs via nix-build.
-  outputs = { inherit secret-santa; };
+  # same derivation the container image and run.sh use.
+  # `devenv build outputs.container` builds the OCI image; `container-load`
+  # also loads it into Docker.
+  outputs = { inherit secret-santa container; };
 }
