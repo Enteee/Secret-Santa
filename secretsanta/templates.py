@@ -126,7 +126,14 @@ LAYOUT = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<meta name="robots" content="noindex, nofollow">
+<!-- "noindex" used to live here. It was removed because several unfurlers,
+     Facebook's among them, skip preview generation for a page that carries it
+     -- and a link preview is a feature we want. It bought very little: these
+     URLs are 89 bits of entropy and nothing links to them, so a crawler can
+     only reach one if somebody published the link, by which point the secret
+     is out regardless. "nofollow" stays: there is nothing here worth
+     following, and it blocks no previews. -->
+<meta name="robots" content="nofollow">
 <title>Secret Santa</title>
 <!-- Link preview. Deliberately says nothing: a participant link is a
      capability URL, so pasting one into a group chat shows this card to

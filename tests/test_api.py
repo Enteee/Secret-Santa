@@ -1601,3 +1601,17 @@ def test_an_unsatisfiable_range_is_refused(client, store, header):
 def test_a_range_request_still_needs_the_secret(client, store):
     response = client.get("/wrongsecret/music.wav", headers={"Range": "bytes=0-1"})
     assert response.status_code == 404
+
+
+def test_the_page_does_not_carry_noindex(client, store):
+    """noindex blocks preview generation in several unfurlers.
+
+    It protected almost nothing here: the URLs are unguessable and unlinked,
+    so a crawler can only reach one if the link was published, and at that
+    point the secret is already out.
+    """
+    me = store.participants[0]
+    page = client.get(f"/{me.secret}").text
+    robots = re.search(r'<meta name="robots" content="([^"]*)"', page)
+    assert robots, "a robots directive is still declared"
+    assert "noindex" not in robots.group(1)
