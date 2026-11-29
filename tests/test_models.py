@@ -14,9 +14,17 @@ from pydantic import ValidationError
 from secretsanta.models import (
     MAX_WISHES,
     MAX_WISH_LEN,
+    REMOVAL_WINDOW,
+    OwnWishlistView,
+    SanteeWishView,
+    StoredWishes,
+    Wish,
     WishSubmission,
     WishlistView,
+    WishView,
     clean_wish,
+    new_wish_id,
+    utcnow,
 )
 
 # General categories that must never survive cleaning.
@@ -79,9 +87,9 @@ NASTY = [
 
 @pytest.mark.parametrize("raw", NASTY)
 def test_clean_wish_is_idempotent(raw):
-    """Load-bearing: the confirm page round-trips cleaned values through hidden
-    fields and they are cleaned again on submit, so a second pass must be a
-    no-op or the stored wish differs from the one the user confirmed."""
+    """Load-bearing: the state-file loader re-cleans already-cleaned wishes on
+    every start, so a second pass must be a no-op -- otherwise a stored wish
+    would drift a little on each restart, and a wish must never change."""
     once = clean_wish(raw)
     assert clean_wish(once) == once
 
@@ -136,47 +144,39 @@ def test_tabs_and_newlines_become_a_space_not_nothing():
     assert clean_wish("  Woll\r\n\tsocken  ") == "Woll socken"
 
 
-# -- WishSubmission --------------------------------------------------------
+# -- WishSubmission: one wish, appended -------------------------------------
 
 
-def test_zero_wishes_is_valid():
-    assert WishSubmission().wishes == []
-    assert WishSubmission(wishes=[]).wishes == []
+def test_a_single_wish_is_accepted_and_cleaned():
+    assert WishSubmission(wish="Wollsocken").wish == "Wollsocken"
+    assert WishSubmission(wish="  Woll    socken  ").wish == "Woll socken"
+    assert WishSubmission(wish=f"{U_NFD}{RLO}   alles").wish == f"{U_NFC} alles"
 
 
-def test_three_empty_fields_are_not_an_error():
-    """The HTML form always posts three wish fields, so the normal "I want
-    nothing" submission arrives as three empty strings."""
-    assert WishSubmission(wishes=["", "", ""]).wishes == []
-
-
-def test_whitespace_only_entries_are_dropped():
-    assert WishSubmission(wishes=["  ", "Wollsocken", "\t"]).wishes == ["Wollsocken"]
-    assert WishSubmission(wishes=[RLO, "", " \n "]).wishes == []
-
-
-def test_one_and_three_real_wishes_are_accepted():
-    assert WishSubmission(wishes=["Wollsocken"]).wishes == ["Wollsocken"]
-    three = ["Wollsocken", "Fahrrad", "Buch"]
-    assert WishSubmission(wishes=three).wishes == three
-    assert len(three) == MAX_WISHES
-
-
-def test_four_non_empty_wishes_are_rejected():
+@pytest.mark.parametrize("raw", ["", " ", "\t", "\r\n\t ", RLO, ZWSP, BOM])
+def test_a_blank_wish_is_rejected(raw):
+    """There are no fixed slots any more, so an empty field is a mis-tap, not
+    "I have fewer wishes than slots". Appending "" would be nonsense."""
     with pytest.raises(ValidationError):
-        WishSubmission(wishes=["a", "b", "c", "d"])
+        WishSubmission(wish=raw)
+
+
+def test_a_missing_wish_field_is_rejected():
+    """``wish`` has no default: a POST with no field at all must not append."""
+    with pytest.raises(ValidationError):
+        WishSubmission()
 
 
 def test_wish_of_exactly_max_length_is_accepted():
     wish = "a" * MAX_WISH_LEN
-    assert WishSubmission(wishes=[wish]).wishes == [wish]
+    assert WishSubmission(wish=wish).wish == wish
 
 
 def test_wish_one_character_too_long_is_rejected_not_truncated():
-    """Truncation would be the bug: storing something other than what the user
-    confirmed, for an action that cannot be undone."""
+    """Truncation would be the bug: storing something other than what was
+    typed, for an entry that can never be edited afterwards."""
     with pytest.raises(ValidationError):
-        WishSubmission(wishes=["a" * (MAX_WISH_LEN + 1)])
+        WishSubmission(wish="a" * (MAX_WISH_LEN + 1))
 
 
 def test_wish_that_only_fits_after_cleaning_is_accepted():
@@ -191,31 +191,266 @@ def test_wish_that_only_fits_after_cleaning_is_accepted():
     raw = f"   {left}     {right}  "
     assert len(cleaned) == MAX_WISH_LEN
     assert len(raw) > MAX_WISH_LEN
-    assert WishSubmission(wishes=[raw]).wishes == [cleaned]
+    assert WishSubmission(wish=raw).wish == cleaned
 
 
 def test_wish_still_too_long_after_cleaning_is_rejected():
     raw = "  " + "a" * 100 + "    " + "a" * 100 + "  "
     with pytest.raises(ValidationError):
-        WishSubmission(wishes=[raw])
+        WishSubmission(wish=raw)
 
 
-def test_submission_cleans_each_wish():
-    assert WishSubmission(wishes=[f"{U_NFD}{RLO}   alles"]).wishes == [f"{U_NFC} alles"]
+def test_a_submission_carries_one_wish_only():
+    """No list field anywhere on the write path: one POST appends one wish, so
+    there is no way to replace a whole list in a single request."""
+    assert set(WishSubmission.model_fields) == {"wish"}
+
+
+# -- Wish: one stored record ----------------------------------------------
+
+
+def test_a_wish_gets_an_id_and_no_timestamp_by_default():
+    w = Wish(text="Wollsocken")
+    assert w.text == "Wollsocken"
+    assert len(w.id) == 10 and w.id.isalnum()
+    assert w.added_at is None, "a record is not dated unless somebody dates it"
+
+
+def test_wish_ids_are_unique_in_practice():
+    assert len({new_wish_id() for _ in range(5000)}) == 5000
+
+
+def test_a_wish_cleans_its_text_like_a_submission():
+    assert Wish(text="  Woll    socken  ").text == "Woll socken"
+    assert Wish(text=f"{U_NFD}{RLO}   alles").text == f"{U_NFC} alles"
+
+
+def test_a_wish_allows_blank_text_where_a_submission_refuses_it():
+    """The split is deliberate: a submission is somebody pressing a button, a
+    record is a line in a hand-editable file. StoredWishes drops the blanks."""
+    assert Wish(text="   ").text == ""
+    with pytest.raises(ValidationError):
+        WishSubmission(wish="   ")
+
+
+def test_a_wish_rejects_an_over_long_text():
+    with pytest.raises(ValidationError):
+        Wish(text="a" * (MAX_WISH_LEN + 1))
+
+
+def test_a_bare_string_migrates_to_a_record():
+    """The version-1/2 on-disk shape. No timestamp is invented for it."""
+    w = Wish.model_validate("Wollsocken")
+    assert (w.text, w.added_at) == ("Wollsocken", None)
+    assert w.id
+
+
+@pytest.mark.parametrize("bad", ["", "a" * 65, "../etc", "ab cd", "ab/cd", "ab-cd"])
+def test_a_wish_id_outside_base62_is_rejected(bad):
+    """The id is interpolated into a URL path and compared for equality; a
+    hand-edited file must not be able to put a path segment in there."""
+    with pytest.raises(ValidationError):
+        Wish(id=bad, text="Wollsocken")
+
+
+def test_a_wish_timestamp_must_carry_an_offset():
+    from datetime import datetime, timezone
+
+    naive = datetime(2026, 11, 29, 16, 4, 5)
+    with pytest.raises(ValidationError):
+        Wish(text="Wollsocken", added_at=naive)
+    aware = naive.replace(tzinfo=timezone.utc)
+    assert Wish(text="Wollsocken", added_at=aware).added_at == aware
+
+
+def test_a_wish_timestamp_is_normalised_to_utc():
+    from datetime import datetime, timedelta, timezone
+
+    berlin = timezone(timedelta(hours=1))
+    w = Wish(text="Wollsocken", added_at=datetime(2026, 11, 29, 17, 0, tzinfo=berlin))
+    assert w.added_at == datetime(2026, 11, 29, 16, 0, tzinfo=timezone.utc)
+    assert w.added_at.utcoffset() == timedelta(0)
+
+
+def test_a_wish_timestamp_round_trips_through_isoformat():
+    """The stored shape: ISO-8601 with an explicit offset, read back by
+    fromisoformat without losing anything."""
+    from datetime import datetime
+
+    w = Wish(text="Wollsocken", added_at=utcnow())
+    text = w.added_at.isoformat()
+    assert text.endswith("+00:00")
+    assert datetime.fromisoformat(text) == w.added_at
+    assert Wish(text="Wollsocken", added_at=text).added_at == w.added_at
+
+
+# -- StoredWishes: the whole list, off disk --------------------------------
+
+
+def texts(stored):
+    """The wish texts of a StoredWishes, in order."""
+    return [w.text for w in stored.wishes]
+
+
+def test_stored_wishes_defaults_to_empty():
+    assert StoredWishes().wishes == []
+    assert StoredWishes(wishes=[]).wishes == []
+
+
+def test_stored_wishes_keeps_order_and_duplicates():
+    """The list IS the history, minus whatever was removed in time: no
+    sorting, no dedup, no reordering."""
+    many = ["Buch", "Fahrrad", "Buch", "Wollsocken"]
+    assert texts(StoredWishes(wishes=many)) == many
+
+
+def test_stored_wishes_drops_blanks_rather_than_refusing():
+    """A hand-edited file with a stray empty string must not stop the party."""
+    assert texts(StoredWishes(wishes=["  ", "Wollsocken", "\t"])) == ["Wollsocken"]
+    assert texts(StoredWishes(wishes=[RLO, "", " \n "])) == []
+
+
+def test_stored_wishes_accepts_a_full_list():
+    full = [f"wish {i}" for i in range(MAX_WISHES)]
+    assert texts(StoredWishes(wishes=full)) == full
+
+
+def test_stored_wishes_rejects_more_than_the_cap():
+    with pytest.raises(ValidationError):
+        StoredWishes(wishes=[f"wish {i}" for i in range(MAX_WISHES + 1)])
+
+
+def test_stored_wishes_accepts_records_and_bare_strings_together():
+    """A half-migrated, hand-edited file still loads."""
+    stored = StoredWishes(
+        wishes=[
+            "Wollsocken",
+            {
+                "id": "abc123",
+                "text": "Fahrrad",
+                "added_at": "2026-11-29T16:00:00+00:00",
+            },
+        ]
+    )
+    assert texts(stored) == ["Wollsocken", "Fahrrad"]
+    assert stored.wishes[0].added_at is None, "an undated entry stays undated"
+    assert stored.wishes[1].id == "abc123"
+
+
+def test_stored_wishes_rejects_two_wishes_with_the_same_id():
+    """Removal names a wish by id, so one id must mean one wish."""
+    with pytest.raises(ValidationError):
+        StoredWishes(
+            wishes=[
+                {"id": "abc123", "text": "Wollsocken"},
+                {"id": "abc123", "text": "Fahrrad"},
+            ]
+        )
+
+
+def test_stored_wishes_gives_bare_strings_distinct_ids():
+    stored = StoredWishes(wishes=["Buch", "Buch", "Buch"])
+    ids = [w.id for w in stored.wishes]
+    assert len(set(ids)) == 3
+
+
+def test_stored_wishes_rejects_an_over_long_entry():
+    with pytest.raises(ValidationError):
+        StoredWishes(wishes=["ok", "a" * (MAX_WISH_LEN + 1)])
+
+
+def test_stored_wishes_cleans_every_entry():
+    assert texts(StoredWishes(wishes=[f"{U_NFD}{RLO}   alles"])) == [f"{U_NFC} alles"]
+
+
+# -- the limits ------------------------------------------------------------
 
 
 def test_limits_have_the_documented_values():
-    assert (MAX_WISHES, MAX_WISH_LEN) == (3, 100)
+    assert (MAX_WISHES, MAX_WISH_LEN) == (20, 100)
+
+
+def test_the_removal_window_is_three_hours():
+    """The user's figure, in one place. Everything else -- the server check,
+    the OpenAPI text, the page copy -- derives from this constant."""
+    from datetime import timedelta
+
+    assert REMOVAL_WINDOW == timedelta(hours=3)
+
+
+def test_the_wish_cap_is_generous_enough_to_be_invisible():
+    """It is an abuse backstop, not a product rule: no real wishlist reaches
+    it, which is why no page mentions it."""
+    assert MAX_WISHES > 3
 
 
 # -- WishlistView ----------------------------------------------------------
 
 
-def test_wishlist_view_carries_the_three_states():
-    """submitted must be independent of wishes, or "submitted with no wishes"
-    -- an explicitly allowed submission -- is not representable."""
-    assert WishlistView(name="Bob", submitted=False, wishes=[]).submitted is False
-    submitted_empty = WishlistView(name="Bob", submitted=True, wishes=[])
-    assert submitted_empty.submitted is True and submitted_empty.wishes == []
-    full = WishlistView(name="Bob", submitted=True, wishes=["Buch"])
-    assert full.wishes == ["Buch"]
+def test_wishlist_view_has_exactly_two_states():
+    """No submitted flag: a list either has wishes or it does not, and more may
+    arrive at any time."""
+    assert set(WishlistView.model_fields) == {"name", "wishes"}
+    assert WishlistView(name="Bob", wishes=[]).wishes == []
+    shown = WishlistView(name="Bob", wishes=[{"text": "Buch"}]).wishes
+    assert [w.text for w in shown] == ["Buch"]
+
+
+def test_wishlist_view_keeps_the_order_it_was_given():
+    ordered = ["Buch", "Fahrrad", "Wollsocken"]
+    view = WishlistView(name="Bob", wishes=[{"text": t} for t in ordered])
+    assert [w.text for w in view.wishes] == ordered
+
+
+def test_the_santees_view_carries_a_countdown_but_never_an_id():
+    """Structural, not a template rule: there is nowhere to put an id, so no
+    amount of template editing can grow a remove control on somebody else's
+    wishes -- a removal is addressed by id and this view has none.
+
+    The countdown *is* here, because the santa needs to know whether a wish is
+    settled before they go shopping.
+    """
+    assert WishlistView.model_fields["wishes"].annotation == list[SanteeWishView]
+    assert set(SanteeWishView.model_fields) == {"text", "removable_seconds"}
+    assert "id" not in SanteeWishView.model_fields
+    assert "removable" not in SanteeWishView.model_fields
+
+
+def test_the_santees_countdown_defaults_to_settled_and_is_never_negative():
+    assert SanteeWishView(text="Buch").removable_seconds == 0
+    with pytest.raises(ValidationError):
+        SanteeWishView(text="Buch", removable_seconds=-1)
+
+
+def test_the_two_halves_of_the_page_render_from_different_types():
+    """The asymmetry is the safety property: one view can name a wish, the
+    other cannot, and no template sees both shapes."""
+    assert WishlistView.model_fields["wishes"].annotation == list[SanteeWishView]
+    assert OwnWishlistView.model_fields["wishes"].annotation == list[WishView]
+    assert "id" in WishView.model_fields
+
+
+def test_the_own_view_carries_an_id_a_flag_and_a_countdown():
+    own = OwnWishlistView(
+        name="Bob",
+        wishes=[
+            WishView(id="abc123", text="Buch", removable=True, removable_seconds=99)
+        ],
+    )
+    assert set(WishView.model_fields) == {
+        "id",
+        "text",
+        "removable",
+        "removable_seconds",
+    }
+    assert own.wishes[0].removable is True
+    assert own.wishes[0].id == "abc123"
+    assert own.wishes[0].removable_seconds == 99
+
+
+def test_the_countdown_defaults_to_zero_and_can_never_be_negative():
+    """Seconds *remaining*, so a negative value is meaningless -- and a
+    permanent wish is the default case, not a special one."""
+    assert WishView(id="abc123", text="Buch", removable=False).removable_seconds == 0
+    with pytest.raises(ValidationError):
+        WishView(id="abc123", text="Buch", removable=True, removable_seconds=-1)

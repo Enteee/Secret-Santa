@@ -102,12 +102,12 @@ def test_a_run_without_a_seed_does_not_adopt_an_earlier_round(tmp_path):
     from secretsanta.state import Store, state_path_for
 
     stored = Store.start(["Alice", "Bob"], 1, path=state_path_for(tmp_path, 1))
-    stored.submit(stored.participants[0].secret, ["Wollsocken"])
+    stored.add_wish(stored.participants[0].secret, "Wollsocken")
 
     # A different (e.g. freshly random) seed resolves to a different file, so
     # nothing is loaded and the round is drawn anew.
     fresh = Store.start(["Alice", "Bob"], 2, path=state_path_for(tmp_path, 2))
-    assert all(p.submitted is False for p in fresh.participants)
+    assert all(p.wishes == [] for p in fresh.participants)
     assert {p.secret for p in fresh.participants}.isdisjoint(
         {p.secret for p in stored.participants}
     )
@@ -122,10 +122,10 @@ def test_rerunning_with_the_same_seed_resumes_that_round(tmp_path):
     from secretsanta.state import Store, state_path_for
 
     first = Store.start(["Alice", "Bob"], 7, path=state_path_for(tmp_path, 7))
-    first.submit(first.participants[0].secret, ["Wollsocken"])
+    first.add_wish(first.participants[0].secret, "Wollsocken")
 
     again = Store.start(["Alice", "Bob"], 7, path=state_path_for(tmp_path, 7))
     assert [p.secret for p in again.participants] == [
         p.secret for p in first.participants
     ]
-    assert again.participants[0].wishes == ["Wollsocken"]
+    assert again.participants[0].wish_texts == ["Wollsocken"]

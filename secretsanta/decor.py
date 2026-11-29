@@ -175,8 +175,10 @@ _SVG = """
 def _flight_style() -> str:
     """One randomised diagonal pass as CSS custom properties.
 
-    A negative delay starts the sleigh partway through its pass, so a page load
-    does not always begin with an empty sky.
+    Only used when JavaScript is unavailable -- decor.JS takes the flight over
+    and drives a fresh animation per lap. The delay is small and positive, never
+    negative: a negative delay starts the sleigh partway along its path, which
+    means it appears in the middle of the screen instead of flying in.
     """
     rightwards = random.random() < 0.5
     # OFF_LEFT is a percentage of the element's own width, not a slice of the
@@ -206,7 +208,7 @@ def _flight_style() -> str:
             f"--ym:{ym}vh",
             f"--y1:{y1}vh",
             f"--dur:{random.randint(14, 34)}s",
-            f"--delay:-{random.randint(0, 30)}s",
+            f"--delay:{random.randint(0, 6)}s",
             f"--w:{random.randint(110, 190)}px",
             # The artwork faces right, so only a leftward pass is mirrored.
             f"--flip:{1 if rightwards else -1}",
@@ -219,50 +221,68 @@ def _flight_style() -> str:
 #: does take the identical path every time. Served appended to the page script.
 JS = """(function () {
   "use strict";
+
   var sleigh = document.querySelector(".sleigh");
-  if (!sleigh) { return; }
+  if (!sleigh || !sleigh.animate) { return; }
+  if (window.matchMedia &&
+      matchMedia("(prefers-reduced-motion: reduce)").matches) { return; }
 
-  function pick(lo, hi) { return lo + Math.floor(Math.random() * (hi - lo + 1)); }
-
-  /* Must match decor.OFF_LEFT / decor.OFF_RIGHT. */
+  /* Must match decor.OFF_LEFT / decor.OFF_RIGHT. A translate() percentage
+     resolves against the element, so this clears whatever width a lap picks. */
   var OFF_LEFT = "calc(-100% - 4vw)";
   var OFF_RIGHT = "108vw";
 
-  function reroll() {
+  /* Take the flight off CSS once, and drive one animation per lap from here.
+     A CSS animation can only be re-randomised by rewriting the custom
+     properties it reads, and --dur and --delay feed its *timeline*: editing
+     either mid-flight moves the playhead rather than the path, which is what
+     threw the sleigh into the middle of the screen on a reset. Restarting the
+     CSS animation instead only traded that for a teardown glitch. A fresh
+     animation per lap has no timeline to corrupt and no restart to glitch. */
+  sleigh.style.animation = "none";
+
+  function pick(lo, hi) { return lo + Math.floor(Math.random() * (hi - lo + 1)); }
+
+  function frame(x, y, flip) {
+    return "translate(" + x + ", " + y + "vh) scaleX(" + flip + ")";
+  }
+
+  /* Parked offscreen from the very first paint, so the sleigh is never seen
+     sitting at the origin while it waits for its first lap. */
+  sleigh.style.transform = frame(OFF_LEFT, 50, 1);
+
+  function lap() {
     var rightwards = Math.random() < 0.5;
+    var x0 = rightwards ? OFF_LEFT : OFF_RIGHT;
+    var x1 = rightwards ? OFF_RIGHT : OFF_LEFT;
+    var flip = rightwards ? 1 : -1;
+
     var descending = Math.random() < 0.5;
     var high = pick(2, 26);
     var low = pick(46, 76);
     var y0 = descending ? high : low;
     var y1 = descending ? low : high;
-    var style = sleigh.style;
-    style.setProperty("--x0", rightwards ? OFF_LEFT : OFF_RIGHT);
-    style.setProperty("--x1", rightwards ? OFF_RIGHT : OFF_LEFT);
-    style.setProperty("--xm", pick(38, 58) + "vw");
-    style.setProperty("--y0", y0 + "vh");
-    style.setProperty("--ym", Math.max(0, ((y0 + y1) / 2 | 0) - pick(4, 12)) + "vh");
-    style.setProperty("--y1", y1 + "vh");
-    style.setProperty("--dur", pick(14, 34) + "s");
-    style.setProperty("--w", pick(110, 190) + "px");
-    style.setProperty("--flip", rightwards ? "1" : "-1");
-    style.setProperty("--delay", "0s");
+    var ym = Math.max(0, Math.round((y0 + y1) / 2) - pick(4, 12));
 
-    /* Restart rather than let the running animation absorb the new values.
-       Both --delay and --dur feed the animation's timeline, and editing either
-       mid-flight moves the playhead instead of the path: clearing the server's
-       -21s delay shifted local time by -21s and teleported the sleigh into the
-       middle of the screen, and a new duration re-maps the elapsed time to an
-       arbitrary point of the new lap. Forcing a reflow between "none" and ""
-       makes the browser tear the animation down and start it again from zero,
-       so the next lap genuinely begins at x0. */
-    sleigh.style.animationName = "none";
-    void sleigh.offsetWidth;
-    sleigh.style.animationName = "";
+    sleigh.style.width = pick(110, 190) + "px";
+    /* Both the start of this lap and -- because the animation has no fill --
+       the resting place once it finishes. Both ends are offscreen, so the gap
+       between laps shows nothing rather than a parked sleigh. */
+    sleigh.style.transform = frame(x0, y0, flip);
+
+    sleigh.animate(
+      [
+        { transform: frame(x0, y0, flip) },
+        { transform: frame(pick(38, 58) + "vw", ym, flip), offset: 0.5 },
+        { transform: frame(x1, y1, flip) }
+      ],
+      { duration: pick(14, 34) * 1000, easing: "linear" }
+    ).onfinish = function () {
+      setTimeout(lap, pick(400, 4000));
+    };
   }
 
-  sleigh.addEventListener("animationiteration", function (event) {
-    if (event.animationName === "sleigh-fly") { reroll(); }
-  });
+  setTimeout(lap, pick(300, 2500));
 })();
 """
 

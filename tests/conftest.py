@@ -35,7 +35,7 @@ def dup_store():
 def snapshot(store):
     """Everything about the round that a request must not be able to change."""
     return [
-        (p.key, p.name, p.secret, p.recipient, p.submitted, tuple(p.wishes))
+        (p.key, p.name, p.secret, p.recipient, tuple(p.wishes))
         for p in store.participants
     ]
 

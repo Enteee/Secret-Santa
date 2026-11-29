@@ -5,6 +5,16 @@ seed reproduces the same assignment and the same links, regardless of the order
 the names were typed in. The state file is still the better way to survive a
 restart, because it also preserves the wishes -- which no seed can.
 
+Wishlists grow, and only shrink inside one narrow window: ``add_wish``
+appends, ``remove_wish`` takes a wish back for ``REMOVAL_WINDOW`` after it was
+added, and nothing rewrites an entry ever. Both mutations hold the same lock,
+persist through the same atomic ``save()``, and roll back the in-memory list if
+that save fails.
+
+The removal window is evaluated against ``self.now()`` -- an injectable clock,
+so tests can age a wish past the window without sleeping -- and never against
+anything a client sent.
+
 Because the seed reproduces every link, the seed is a master secret. See
 ``make_secret``.
 """
@@ -18,14 +28,42 @@ import string
 import tempfile
 import threading
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from pydantic import ValidationError
 
-from .models import MAX_WISHES, WishSubmission, WishlistView
+from .models import (
+    MAX_WISHES,
+    REMOVAL_WINDOW,
+    OwnWishlistView,
+    SanteeWishView,
+    StoredWishes,
+    Wish,
+    WishlistView,
+    WishView,
+    utcnow,
+)
 
-STATE_VERSION = 1
+#: Version 2 dropped the ``submitted`` flag when wishlists became append-only.
+#: Version 3 turned each wish from a bare string into a record with an id and
+#: an ``added_at`` timestamp, so a recent wish can be removed again.
+STATE_VERSION = 3
+#: Versions we can still read, migrated on load; the next save writes
+#: ``STATE_VERSION``, so each migration happens exactly once.
+#:
+#: * v1 -> v2: the ``submitted`` flag is dropped. An append-only list has
+#:   nothing to lock, so nothing is lost.
+#: * v1/v2 -> v3: each bare string becomes a record with a fresh id and
+#:   **no** ``added_at``. A missing timestamp means permanent (see
+#:   ``models.Wish``). This is deliberately the conservative direction: a
+#:   migration must never hand somebody the ability to delete a wish they
+#:   could not delete before, and inventing "added just now" for every old
+#:   wish would do exactly that -- it would make a whole restored wishlist
+#:   deletable for three hours after every restart.
+READABLE_STATE_VERSIONS = frozenset({1, 2, STATE_VERSION})
 
 SECRET_LEN = 15
 SECRET_ALPHABET = string.ascii_letters + string.digits
@@ -34,8 +72,19 @@ SECRET_ALPHABET = string.ascii_letters + string.digits
 _SECRET_PERSON = b"secretsanta/v1"
 
 
-class AlreadySubmitted(Exception):
-    """A participant tried to submit twice. Submission is one-shot."""
+class WishLimitReached(Exception):
+    """A participant is at ``MAX_WISHES`` and cannot append another.
+
+    Not a product rule -- an abuse backstop. See ``models.MAX_WISHES``.
+    """
+
+
+class WishNotFound(Exception):
+    """No wish with that id on this participant's list."""
+
+
+class WishNotRemovable(Exception):
+    """That wish is older than ``REMOVAL_WINDOW``: it stays, permanently."""
 
 
 class StateError(Exception):
@@ -48,8 +97,14 @@ class Participant:
     name: str  # display name, may be duplicated across participants
     secret: str
     recipient: str  # the KEY of the recipient -- never a name, two Bobs differ
-    submitted: bool = False
-    wishes: list[str] = field(default_factory=list)
+    # Only ``Store.add_wish`` and ``Store.remove_wish`` touch this list, both
+    # under ``Store.lock``, and neither ever reorders or rewrites an entry.
+    wishes: list[Wish] = field(default_factory=list)
+
+    @property
+    def wish_texts(self) -> list[str]:
+        """Just the texts, in order. For callers that do not care about ids."""
+        return [w.text for w in self.wishes]
 
 
 def roster_keys(names: list[str]) -> list[str]:
@@ -133,7 +188,6 @@ def _build_round(names: list[str], seed: int) -> list[Participant]:
             name=names[i],
             secret=make_secret(seed, keys[i]),
             recipient=recipient_of_key[keys[i]],
-            submitted=False,
             wishes=[],
         )
         for i in range(n)
@@ -141,16 +195,26 @@ def _build_round(names: list[str], seed: int) -> list[Participant]:
 
 
 class Store:
-    """Holds the round. Mutating state goes through ``submit`` under ``lock``."""
+    """Holds the round. Every mutation goes through ``lock``.
+
+    ``now`` is the clock, injected rather than called straight out of
+    ``datetime``: the removal window is a comparison against it, and a time
+    rule nobody can test is a time rule that rots. Tests replace it to age a
+    wish past the window without sleeping; production never passes it.
+    """
 
     def __init__(
         self,
         roster: list[str],
         participants: list[Participant],
         path: Path | None = None,
+        now: Callable[[], datetime] | None = None,
     ) -> None:
         self.lock = threading.Lock()
         self.path = path
+        #: A public attribute on purpose, so a test can swap it out after
+        #: construction as well as at it. Always returns aware UTC.
+        self.now: Callable[[], datetime] = now or utcnow
         self.roster = roster
         self.participants = participants
         self._by_key = {p.key: p for p in participants}
@@ -165,11 +229,12 @@ class Store:
         seed: int,
         path: Path | None = None,
         new_round: bool = False,
+        now: Callable[[], datetime] | None = None,
     ) -> "Store":
         if path is not None and not new_round and path.exists():
-            return cls._load(path, names)
+            return cls._load(path, names, now=now)
 
-        store = cls(list(names), _build_round(names, seed), path)
+        store = cls(list(names), _build_round(names, seed), path, now=now)
         if path is not None:
             # Write immediately at startup so a permissions or mount problem
             # fails loudly at launch, not when a participant taps submit.
@@ -177,7 +242,12 @@ class Store:
         return store
 
     @classmethod
-    def _load(cls, path: Path, names: list[str]) -> "Store":
+    def _load(
+        cls,
+        path: Path,
+        names: list[str],
+        now: Callable[[], datetime] | None = None,
+    ) -> "Store":
         # The file is operator-editable and bind-mounted in Docker, so validate
         # it defensively. A malicious file cannot cause XSS -- all rendering is
         # autoescaped -- so this is about lengths, duplicates and referential
@@ -189,9 +259,10 @@ class Store:
 
         if not isinstance(raw, dict):
             raise StateError(f"{path}: not a JSON object")
-        if raw.get("version") != STATE_VERSION:
+        if raw.get("version") not in READABLE_STATE_VERSIONS:
             raise StateError(
-                f"{path}: version {raw.get('version')!r}, expected {STATE_VERSION}"
+                f"{path}: version {raw.get('version')!r}, expected one of "
+                f"{sorted(READABLE_STATE_VERSIONS)}"
             )
 
         roster = raw.get("roster")
@@ -235,7 +306,7 @@ class Store:
                     f"{path}: {p.key!r} gives to {p.recipient!r}, which does not exist"
                 )
 
-        return cls(list(roster), participants, path)
+        return cls(list(roster), participants, path, now=now)
 
     @staticmethod
     def _load_participant(path: Path, i: int, e: object) -> Participant:
@@ -250,18 +321,28 @@ class Store:
         for name in ("key", "secret", "recipient"):
             if not e[name]:
                 raise StateError(f"{where}: '{name}' is empty")
-        if "submitted" not in e:
-            raise StateError(f"{where}: 'submitted' is missing")
-        if not isinstance(e["submitted"], bool):
-            raise StateError(f"{where}: 'submitted' must be true or false")
+        # Note what is NOT checked: a version-1 entry still carries
+        # 'submitted', and it is read by nothing and validated by nothing. An
+        # append-only list has no lock to restore, so the flag is dropped here
+        # and is gone from the next save. That is the whole v1 -> v2 migration.
 
         wishes = e.get("wishes", [])
-        if not isinstance(wishes, list) or not all(isinstance(w, str) for w in wishes):
-            raise StateError(f"{where}: 'wishes' must be a list of strings")
+        if not isinstance(wishes, list):
+            raise StateError(f"{where}: 'wishes' must be a list")
+        # Two accepted entry shapes, so a v1/v2 file still loads:
+        #   v3:    {"id": "...", "text": "...", "added_at": "...|null"}
+        #   v1/v2: "Wollsocken"
+        # A bare string migrates to a record with a fresh id and no timestamp,
+        # which models.Wish treats as permanent -- never as "added just now".
+        for w in wishes:
+            if not isinstance(w, (str, dict)):
+                raise StateError(
+                    f"{where}: 'wishes' entries must be objects or strings"
+                )
         # Cap first, then re-validate through the one model that owns the rules,
-        # so a hand-edited file cannot smuggle in a 4th or an over-long wish.
+        # so a hand-edited file cannot smuggle in a 21st or an over-long wish.
         try:
-            cleaned = WishSubmission(wishes=list(wishes)[:MAX_WISHES]).wishes
+            cleaned = StoredWishes(wishes=list(wishes)[:MAX_WISHES]).wishes
         except ValidationError as exc:
             raise StateError(f"{where}: 'wishes' is invalid: {exc}") from exc
 
@@ -270,7 +351,6 @@ class Store:
             name=e["name"],
             secret=e["secret"],
             recipient=e["recipient"],
-            submitted=e["submitted"],
             wishes=cleaned,
         )
 
@@ -287,7 +367,79 @@ class Store:
         return self._by_key[p.recipient]
 
     def view(self, p: Participant) -> WishlistView:
-        return WishlistView(name=p.name, submitted=p.submitted, wishes=list(p.wishes))
+        """How somebody *else* sees this list: no ids, so no controls.
+
+        The countdown comes along, because a santa needs to know whether a
+        wish is settled before they go and buy it. Everything that could
+        *address* a wish stays out -- see ``models.SanteeWishView``.
+        """
+        return WishlistView(
+            name=p.name,
+            wishes=[
+                SanteeWishView(
+                    text=w.text,
+                    removable_seconds=self.removable_seconds(w),
+                )
+                for w in p.wishes
+            ],
+        )
+
+    def own_view(self, p: Participant) -> OwnWishlistView:
+        """How this participant sees their own list: with ids and removability.
+
+        ``removable`` is decided here, from ``self.now()``, and is a rendering
+        hint only -- ``remove_wish`` decides again, inside the lock.
+        """
+        return OwnWishlistView(
+            name=p.name,
+            wishes=[
+                WishView(
+                    id=w.id,
+                    text=w.text,
+                    removable=self.is_removable(w),
+                    removable_seconds=self.removable_seconds(w),
+                )
+                for w in p.wishes
+            ],
+        )
+
+    def removable_seconds(self, w: Wish) -> int:
+        """Whole seconds this wish stays removable. 0 once it is permanent.
+
+        Seconds *remaining*, deliberately, not the deadline it was computed
+        from: the page counts down from this number locally, so a reader whose
+        own clock is wrong still sees the truth. Both this and the enforcement
+        in ``remove_wish`` read the same ``self.now()``, so the countdown and
+        the rule cannot disagree about which clock they mean.
+
+        Truncated rather than rounded, so it never claims more time than there
+        is, and never negative.
+        """
+        if not self.is_removable(w) or w.added_at is None:
+            return 0
+        left = (w.added_at + REMOVAL_WINDOW) - self.now()
+        return max(0, int(left.total_seconds()))
+
+    def is_removable(self, w: Wish) -> bool:
+        """Is this wish still inside its removal window?
+
+        The window is **exclusive** at the far edge: at an age of exactly
+        ``REMOVAL_WINDOW`` the wish is already permanent. An exclusive bound is
+        the safer of the two to get wrong by a microsecond.
+
+        Two cases answer "no" without a comparison:
+
+        * no recorded timestamp -- a wish migrated from an older state file
+          (see ``READABLE_STATE_VERSIONS``); treated as added long ago.
+        * a timestamp in the future -- only reachable through a hand-edited
+          file or a clock that jumped backwards. A negative age would otherwise
+          satisfy "younger than three hours" and keep the wish removable for as
+          long as the timestamp is ahead of us.
+        """
+        if w.added_at is None:
+            return False
+        age = self.now() - w.added_at
+        return age.total_seconds() >= 0 and age < REMOVAL_WINDOW
 
     def duplicate_names(self) -> list[str]:
         """Names that appear more than once, so the CLI can warn that the
@@ -309,21 +461,68 @@ class Store:
 
     # -- writes ----------------------------------------------------------
 
-    def submit(self, secret: str, wishes: list[str]) -> Participant:
+    def add_wish(self, secret: str, wish: str) -> Wish:
+        """Append one wish and return the record that was stored.
+
+        The ``added_at`` stamp is taken from ``self.now()`` -- the server clock,
+        never anything a caller passed in -- and is what the removal window is
+        measured from.
+        """
         p = self._by_secret[secret]  # KeyError on unknown secret
+        record = Wish(text=wish, added_at=self.now())
         with self.lock:
-            # Re-check inside the lock: checking before it would let two
-            # concurrent POSTs both pass, and two people tapping submit in the
-            # same party minute is the normal case.
-            if p.submitted:
-                raise AlreadySubmitted(p.key)
-            before_submitted, before_wishes = p.submitted, p.wishes
-            p.submitted, p.wishes = True, list(wishes)
+            # Read the current list *inside* the lock and append to a copy of
+            # it. Building the new list outside would make two simultaneous
+            # adds race on a stale snapshot and one would silently clobber the
+            # other -- and both of those wishes are somebody's, so losing
+            # either is as bad as a deletion.
+            before = p.wishes
+            if len(before) >= MAX_WISHES:
+                raise WishLimitReached(p.key)
+            p.wishes = before + [record]
             try:
                 self.save()
             except OSError:
-                # Never claim an irreversible lock we failed to persist.
-                p.submitted, p.wishes = before_submitted, before_wishes
+                # Never show a wish we failed to persist: it would vanish on
+                # the next restart.
+                p.wishes = before
+                raise
+        return record
+
+    def remove_wish(self, secret: str, wish_id: str) -> Participant:
+        """Remove one wish by id, if it is still inside its removal window.
+
+        Addressed by id, never by list position: removal shifts the list, so an
+        index that was right when the page rendered can point at a different
+        wish by the time the request arrives -- and the page re-renders itself
+        from a poll every 20 seconds, so that race is routine rather than
+        exotic. An id cannot drift onto its neighbour.
+
+        Raises ``WishNotFound`` for an id that is not on this list (including
+        one that a concurrent request just removed) and ``WishNotRemovable``
+        for one past the window. Neither leaves any trace: the list is
+        untouched and nothing is written.
+        """
+        p = self._by_secret[secret]  # KeyError on unknown secret
+        with self.lock:
+            before = p.wishes
+            target = next((w for w in before if w.id == wish_id), None)
+            if target is None:
+                raise WishNotFound(wish_id)
+            # Re-decide inside the lock. The hint the page rendered may be
+            # minutes old, and a page left open across the window's end must
+            # not be able to delete anything.
+            if not self.is_removable(target):
+                raise WishNotRemovable(wish_id)
+            # Rebuild by identity of the id, so every other wish -- and every
+            # other id -- survives exactly as it was.
+            p.wishes = [w for w in before if w.id != wish_id]
+            try:
+                self.save()
+            except OSError:
+                # Never hide a wish we failed to persist the removal of: it
+                # would come back on the next restart.
+                p.wishes = before
                 raise
         return p
 
@@ -337,8 +536,20 @@ class Store:
                     "name": p.name,
                     "secret": p.secret,
                     "recipient": p.recipient,
-                    "submitted": p.submitted,
-                    "wishes": list(p.wishes),
+                    # One object per wish: hand-editable, and unambiguous
+                    # about which text the timestamp belongs to. `added_at` is
+                    # always present; null means "no recorded time", which
+                    # models.Wish reads as permanent.
+                    "wishes": [
+                        {
+                            "id": w.id,
+                            "text": w.text,
+                            "added_at": (
+                                w.added_at.isoformat() if w.added_at else None
+                            ),
+                        }
+                        for w in p.wishes
+                    ],
                 }
                 for p in self.participants
             ],

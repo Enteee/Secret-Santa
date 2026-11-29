@@ -1,23 +1,26 @@
-"""Mute toggle and volume slider for the background music.
+"""A mute toggle for the background music.
 
-Pinned top right, above everything, and sized for a thumb first: the mute
-button is a 44px square (Apple's minimum target) and the slider presents a
-26px-tall hit area with an 18px thumb. The cluster sits inside the safe-area
-insets, so a notch or a rounded corner never clips it, and the slider stays
-narrow on a phone because width is the scarce resource there.
+One control, pinned top right: a single 44px round button (Apple's minimum
+target), inside the safe-area insets so a notch or a rounded corner never
+clips it. There was a volume slider here too and it is gone deliberately --
+beside the heading it cost width a 390px screen cannot spare, and the volume
+it offered is already under the device's own keys.
 
 Two things here are less obvious than they look:
 
-* **iOS ignores ``HTMLMediaElement.volume``.** It is read-only on iPhone, by
-  design -- Apple reserves volume for the hardware buttons. A slider wired
-  straight to ``audio.volume`` therefore does nothing on exactly the devices
-  this page is built for. So the script feature-detects it and, when the
-  property will not take, routes the audio through a Web Audio ``GainNode``
-  instead, which iOS does honour.
+* **The level is set in script, not left at the element's default.** The audio
+  element would otherwise start at full volume, and a link opened in company
+  should not blare. ``DEFAULT_VOLUME`` is applied on load -- which is why this
+  script has to run before the one that starts playback.
 * **The preference has to outlive the document.** Without JavaScript the add-a-
   wish form falls back to a normal POST and the page reloads; muting and then
-  having the music come back at full volume would be infuriating. Both values
-  live in ``localStorage`` and are reapplied on load.
+  having the music come back would be infuriating. The choice lives in
+  ``localStorage`` and is reapplied on load.
+
+``HTMLMediaElement.volume`` is read-only on iOS, by design -- Apple reserves
+volume for the hardware buttons -- so the level is applied through a Web Audio
+``GainNode`` when the property will not take. ``muted`` itself is honoured
+everywhere, so the button works regardless.
 """
 
 CSS = """
@@ -27,8 +30,8 @@ CSS = """
   position:fixed;z-index:20;
   top:max(.5rem,env(safe-area-inset-top));
   right:max(.5rem,env(safe-area-inset-right));
-  display:flex;align-items:center;gap:.4rem;
-  padding:.3rem .5rem .3rem .3rem;
+  display:flex;align-items:center;
+  padding:.25rem;
   border-radius:999px;
   background:rgba(8,20,34,.72);
   border:1px solid rgba(247,243,232,.14);
@@ -51,32 +54,9 @@ CSS = """
 .player.is-muted .off{display:block}
 .player.is-muted button{color:var(--muted)}
 
-/* The slider. Narrow by default because screen width is the scarce resource on
-   a phone; it grows once there is room. */
-.player input[type=range]{
-  -webkit-appearance:none;appearance:none;
-  width:84px;height:26px;margin:0;
-  background:transparent;cursor:pointer;
-}
-.player input[type=range]::-webkit-slider-runnable-track{
-  height:5px;border-radius:999px;background:rgba(247,243,232,.26)}
-.player input[type=range]::-moz-range-track{
-  height:5px;border-radius:999px;background:rgba(247,243,232,.26)}
-.player input[type=range]::-webkit-slider-thumb{
-  -webkit-appearance:none;appearance:none;
-  width:18px;height:18px;margin-top:-6.5px;border-radius:50%;
-  background:var(--gold);border:2px solid #0b1f33}
-.player input[type=range]::-moz-range-thumb{
-  width:18px;height:18px;border-radius:50%;
-  background:var(--gold);border:2px solid #0b1f33}
-.player input[type=range]:focus-visible{outline:2px solid var(--gold);
-  outline-offset:4px;border-radius:999px}
-.player.is-muted input[type=range]{opacity:.4}
-
 @media (min-width:40em){
   .player{top:max(.9rem,env(safe-area-inset-top));
           right:max(.9rem,env(safe-area-inset-right))}
-  .player input[type=range]{width:120px}
 }
 """
 
@@ -96,8 +76,6 @@ MARKUP = """
       <path d="m17 9 5 6M22 9l-5 6"/>
     </svg>
   </button>
-  <input type="range" id="vol" min="0" max="100" step="1" value="30"
-         aria-label="Lautstärke">
 </div>
 """
 
@@ -107,18 +85,17 @@ JS = """(function () {
   var audio = document.getElementById("bgm");
   var player = document.getElementById("player");
   var mute = document.getElementById("mute");
-  var vol = document.getElementById("vol");
-  if (!audio || !player || !mute || !vol) { return; }
+  if (!audio || !player || !mute) { return; }
 
   /* The controls are markup-hidden so that a page without this script never
      shows a button that cannot work. */
   player.hidden = false;
 
-  var KEY_VOL = "ss.volume";
   var KEY_MUTED = "ss.muted";
   /* Background music, not a performance: it plays under whatever else is going
-     on in the room, and a link opened in company should not blare. Keep this in
-     step with the slider's value attribute in MARKUP. */
+     on in the room, and a link opened in company should not blare. There is no
+     slider any more, so this is the level -- the device's own volume keys are
+     the fine adjustment. */
   var DEFAULT_VOLUME = 30;
 
   function remember(key, value) {
@@ -128,9 +105,9 @@ JS = """(function () {
     try { return localStorage.getItem(key); } catch (e) { return null; }
   }
 
-  /* iOS makes HTMLMediaElement.volume read-only, so a slider bound to it moves
-     and does nothing. Detect that by writing a value and reading it back, and
-     fall back to a Web Audio gain stage, which iOS does respect. The graph is
+  /* iOS makes HTMLMediaElement.volume read-only, so setting it silently does
+     nothing. Detect that by writing a value and reading it back, and fall
+     back to a Web Audio gain stage, which iOS does respect. The graph is
      built lazily: constructing an AudioContext before a user gesture gets it
      suspended, and on some browsers routing through one also blocks autoplay. */
   var gain = null;
@@ -185,40 +162,17 @@ JS = """(function () {
     );
   }
 
-  /* Restore the previous choice. A reload happens on the no-JS add path and
-     whenever someone reopens their link, and coming back to unmuted music at
-     full volume after deliberately silencing it would be obnoxious. */
-  var savedVol = parseInt(recall(KEY_VOL), 10);
-  if (isNaN(savedVol) || savedVol < 0 || savedVol > 100) { savedVol = DEFAULT_VOLUME; }
-  vol.value = String(savedVol);
-  applyVolume(savedVol / 100);
+  /* Set the level before anything plays, and restore the previous choice. A
+     reload happens on the no-JS add path and whenever someone reopens their
+     link, and coming back to music after deliberately silencing it would be
+     obnoxious. */
+  applyVolume(DEFAULT_VOLUME / 100);
   applyMuted(recall(KEY_MUTED) === "1");
-
-  vol.addEventListener("input", function () {
-    var fraction = Number(vol.value) / 100;
-    applyVolume(fraction);
-    remember(KEY_VOL, vol.value);
-    /* Dragging to silence and back is the same intent as the button, so keep
-       the two controls agreeing rather than leaving a muted icon over a
-       raised slider. */
-    if (fraction === 0 && !audio.muted) {
-      applyMuted(true);
-      remember(KEY_MUTED, "1");
-    } else if (fraction > 0 && audio.muted) {
-      applyMuted(false);
-      remember(KEY_MUTED, "0");
-    }
-  });
 
   mute.addEventListener("click", function () {
     var muted = !audio.muted;
     applyMuted(muted);
     remember(KEY_MUTED, muted ? "1" : "0");
-    if (!muted && Number(vol.value) === 0) {
-      vol.value = String(DEFAULT_VOLUME);
-      applyVolume(DEFAULT_VOLUME / 100);
-      remember(KEY_VOL, String(DEFAULT_VOLUME));
-    }
   });
 })();
 """

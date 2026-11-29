@@ -1,4 +1,4 @@
-"""The HTTP surface: three routes, one authorization choke point.
+"""The HTTP surface: one read route, one write route, one authorization choke point.
 
 Design notes that are load-bearing rather than decorative:
 
@@ -23,13 +23,30 @@ Design notes that are load-bearing rather than decorative:
   already knows the secret and could POST directly, so a token would add
   machinery and zero security. ``Referrer-Policy: no-referrer`` covers the one
   real leak path, since the secret sits in the URL.
+* **There is still no DELETE and no PUT.** A wish is removed by
+  ``POST /{secret}/wishes/{wish_id}/remove``, because an HTML form can only
+  ever send GET or POST and the no-JavaScript path has to keep working. Any
+  other method on either wishes path is a 405 from the router itself.
+* A wish is addressed by **id**, never by list position. Removal shifts the
+  list, and the page re-renders itself from a poll every 20 seconds, so an
+  index that was right when the page rendered could well name a different wish
+  by the time the request arrives -- it would delete the wrong one.
+* Nothing about *time* is taken from the request. Whether a wish is still
+  inside its removal window is decided by the store, from the server clock,
+  inside the lock. The ``removable`` flag the page renders is a hint; it is
+  never an input.
+* Each mutation is **one** request: a form-encoded ``wish`` field in, a ``303``
+  back to the page out; or a POST to one wish's remove path, same ``303``. The
+  page's JavaScript sends the very same requests with ``fetch`` so the document
+  (and with it the background music) survives, so each write has exactly one
+  path whether or not the script runs.
 
 Language rule: everything here is English except ``ERROR_COPY``, which is the
 text a participant reads in the rendered error page.
 """
 
 import logging
-from typing import Annotated, Literal
+from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
@@ -37,15 +54,28 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import music, templates
-from .models import MAX_WISHES, MAX_WISH_LEN, WishesResponse, WishSubmission
-from .state import AlreadySubmitted, Participant, Store
+from . import decor, music, player, templates
+from .models import (
+    MAX_WISHES,
+    MAX_WISH_LEN,
+    REMOVAL_WINDOW,
+    WishesResponse,
+    WishSubmission,
+)
+from .state import (
+    Participant,
+    Store,
+    WishLimitReached,
+    WishNotFound,
+    WishNotRemovable,
+)
 
 log = logging.getLogger("secretsanta")
 
-#: Nothing legitimate comes close: three wishes of 200 characters each is well
-#: under 1 KiB. The cap exists so ``python-multipart`` is never handed a body
-#: worth streaming -- it is enforced in middleware, before any parsing happens.
+#: Nothing legitimate comes close: one wish of at most 100 characters is a body
+#: of well under 200 bytes. The cap exists so ``python-multipart`` is never
+#: handed a body worth streaming -- it is enforced in middleware, before any
+#: parsing happens.
 MAX_BODY_BYTES = 16 * 1024
 
 #: FastAPI's own routes, which pull Swagger UI / ReDoc from a CDN. They are the
@@ -84,7 +114,11 @@ CSP_DOCS = (
 ERROR_COPY: dict[int, tuple[str, str]] = {
     400: (
         "Das hat nicht geklappt",
-        f"Höchstens {MAX_WISHES} Wünsche, je höchstens {MAX_WISH_LEN} Zeichen.",
+        "Die Anfrage konnte nicht gelesen werden.",
+    ),
+    403: (
+        "Dieser Wunsch bleibt jetzt stehen",
+        "Er ist schon zu lange auf der Liste, um noch entfernt zu werden.",
     ),
     404: (
         "Dieses Türchen gibt es nicht",
@@ -92,23 +126,24 @@ ERROR_COPY: dict[int, tuple[str, str]] = {
     ),
     405: ("Falscher Weg", "Diese Adresse nimmt so keine Eingaben an."),
     409: (
-        "Schon abgeschickt",
-        "Deine Wünsche stehen fest und lassen sich nicht mehr ändern.",
+        "Deine Wunschliste ist voll",
+        "Da passt kein weiterer Wunsch mehr drauf.",
     ),
     411: ("Das hat nicht geklappt", "Die Anfrage konnte nicht gelesen werden."),
-    413: (
-        "Zu viel Text",
-        f"Höchstens {MAX_WISHES} Wünsche, je höchstens {MAX_WISH_LEN} Zeichen.",
-    ),
+    413: ("Zu viel Text", "Schreib deinen Wunsch etwas kürzer."),
     422: (
         "Das hat nicht geklappt",
-        f"Höchstens {MAX_WISHES} Wünsche, je höchstens {MAX_WISH_LEN} Zeichen.",
+        "Schreib einen Wunsch in das Feld – und halt ihn kurz.",
     ),
     500: (
         "Beim Christbaum ist die Lichterkette ausgefallen",
         "Da ist etwas schiefgegangen. Versuch es in einem Moment nochmal.",
     ),
 }
+# Deliberately numberless. 409 is the only copy here that refers to the wish
+# cap at all, and it is only ever rendered to somebody who already hit it --
+# the participant page itself never mentions a count or a character limit, and
+# neither does any error they can reach by using the page normally.
 
 GENERIC_ERROR = ERROR_COPY[500]
 
@@ -117,32 +152,18 @@ GENERIC_ERROR = ERROR_COPY[500]
 #: must not be distinguishable here either.
 JSON_ERROR_DETAIL: dict[int, str] = {
     400: "Malformed request.",
+    403: (
+        "Past its removal window: a wish may only be removed within "
+        f"{int(REMOVAL_WINDOW.total_seconds() // 3600)} hours of being added."
+    ),
     404: "Not found.",
     405: "Method not allowed.",
-    409: "Wishes have already been submitted and cannot be changed.",
+    409: f"Wish limit reached (at most {MAX_WISHES} wishes).",
     411: "Content-Length is required.",
     413: f"Request too large (limit {MAX_BODY_BYTES} bytes).",
-    422: (
-        f"Invalid submission: at most {MAX_WISHES} wishes, "
-        f"each at most {MAX_WISH_LEN} characters."
-    ),
+    422: ("Invalid wish: must not be empty and at most " f"{MAX_WISH_LEN} characters."),
     500: "Internal server error.",
 }
-
-
-class WishForm(WishSubmission):
-    """``WishSubmission`` plus the button that was pressed.
-
-    ``action`` lives *in* the model rather than as a second ``Form()``
-    parameter because FastAPI (0.141.1) only treats a Pydantic model as the
-    flat form body when it is the **sole** body parameter; adding any second
-    one makes it expect a nested ``body=`` field, and then every real
-    submission fails with 422. Subclassing keeps one form-encoded,
-    Pydantic-validated write path -- the wish rules stay owned by
-    ``WishSubmission`` -- and documents both fields in a single OpenAPI schema.
-    """
-
-    action: Literal["preview", "none", "edit", "submit"] = "preview"
 
 
 # -- the single rejection -------------------------------------------------
@@ -157,9 +178,21 @@ def _reject() -> HTTPException:
     return HTTPException(status_code=404)
 
 
-def _conflict() -> HTTPException:
-    """Submission is one-shot; a second attempt is a 409, not a silent no-op."""
+def _limit_reached() -> HTTPException:
+    """At ``MAX_WISHES``: a refusal, not a silent no-op that loses the wish."""
     return HTTPException(status_code=409)
+
+
+def _too_late() -> HTTPException:
+    """Past the removal window.
+
+    403, not 409: 409 already means "your wishlist is full" to this app, and
+    one status code with two unrelated error pages behind it is how a
+    participant ends up reading the wrong explanation. 403 is also the honest
+    reading -- the request is well-formed and the wish exists, the caller is
+    simply no longer allowed to remove it.
+    """
+    return HTTPException(status_code=403)
 
 
 def _security_headers(path: str) -> dict[str, str]:
@@ -196,17 +229,24 @@ def create_app(store: Store) -> FastAPI:
 
     app = FastAPI(
         title="Secret Santa",
-        version="1.1",
+        version="2.0",
         description=(
             "Every participant gets one private link, `/{secret}`, showing who "
-            "they give to and what that person wishes for. Each participant may "
-            "submit up to three wishes of their own, exactly once -- submission "
-            "is final.\n\n"
+            "they give to and what that person wishes for. A participant may "
+            "add a wish at any time, as often as they like.\n\n"
+            "A wish can be taken back for "
+            f"{int(REMOVAL_WINDOW.total_seconds() // 3600)} hours after it was "
+            "added, and is **permanent** after that -- there is no route that "
+            "edits a wish at all, and none that removes an older one. The "
+            "window is measured server-side against the stored timestamp; "
+            "nothing a client sends about time is consulted. A generous "
+            f"server-side cap of {MAX_WISHES} wishes exists purely to stop a "
+            "link holder from growing the state file without bound.\n\n"
             "The participant pages are deliberately **not** in this schema: "
             "they are not an API, and no real secret may ever appear here as an "
             "example. Only the write path is documented.\n\n"
             "The secret *is* the authorization -- there is no other login. "
-            "Anyone holding the link can lock that participant's wishes in once."
+            "Anyone holding the link can add wishes to that participant's list."
         ),
         # /docs, /redoc and /openapi.json stay at their defaults: CDN-backed
         # Swagger UI, no /static mount, no vendored swagger-ui-dist, nothing
@@ -312,7 +352,9 @@ def create_app(store: Store) -> FastAPI:
         return HTMLResponse(
             templates.render_participant(
                 secret=me.secret,
-                me=store.view(me),
+                # own_view, not view: ids and removability exist only on one's
+                # own list, so the santee's half cannot grow a remove button.
+                me=store.own_view(me),
                 recipient=store.view(recipient),
             )
         )
@@ -331,7 +373,7 @@ def create_app(store: Store) -> FastAPI:
     )
     async def read_wishes(me: CurrentParticipant, store: StoreDep) -> WishesResponse:
         return WishesResponse(
-            me=store.view(me),
+            me=store.own_view(me),
             recipient=store.view(store.recipient_of(me)),
         )
 
@@ -342,7 +384,13 @@ def create_app(store: Store) -> FastAPI:
         # then cannot execute even if escaping were somehow defeated. Behind the
         # secret like everything else, for one authorization rule, not two.
         return Response(
-            content=templates.APP_JS,
+            # Order matters, and only here: player.JS must run *before*
+            # APP_JS. APP_JS tries to start the music immediately, and the
+            # stored volume is applied by player.JS -- the other way round the
+            # first moment of audio plays at full volume before the slider's
+            # 30% default takes effect. decor.JS re-rolls the sleigh's flight
+            # each lap; without it the CSS animation repeats one path forever.
+            content=player.JS + templates.APP_JS + decor.JS,
             media_type="text/javascript; charset=utf-8",
             headers={"Cache-Control": "no-store"},
         )
@@ -360,94 +408,133 @@ def create_app(store: Store) -> FastAPI:
     @app.post(
         "/{secret}/wishes",
         response_class=HTMLResponse,
-        summary="Preview, edit or finally submit a participant's wishes",
+        summary="Add one wish to this participant's list",
         description=(
-            "Form-encoded (`application/x-www-form-urlencoded`). The form works without JavaScript; the page script only polls for updates. "
-            "`wishes` may be repeated; empty fields are dropped, and zero wishes "
-            "is a valid submission.\n\n"
-            "* `action=preview` -- render the confirmation page. **No mutation.**\n"
-            "* `action=none` -- same, for an explicitly empty wishlist: any "
-            "submitted wishes are discarded. **No mutation.**\n"
-            "* `action=edit` -- re-render the form with the submitted draft.\n"
-            "* `action=submit` -- write the wishes irreversibly and answer `303` "
-            "to `/{secret}`, so that the back button and pull-to-refresh do not "
-            "re-submit.\n\n"
-            "A second `submit` is a `409`. An unknown *or* malformed secret is an "
-            "indistinguishable `404`, and never changes any state."
+            "Form-encoded (`application/x-www-form-urlencoded`) with a single "
+            "`wish` field. One request appends one wish and answers `303` to "
+            "`/{secret}`, so the back button and pull-to-refresh do not re-post "
+            "(which would duplicate it).\n\n"
+            "The response carries no body worth reading: the wish's id is not "
+            "returned here. The page gets it from "
+            "`GET /{secret}/wishes`, which it polls anyway.\n\n"
+            "Nothing reorders or edits a wish, ever; the only other write is "
+            f"removing a recent one (within "
+            f"{int(REMOVAL_WINDOW.total_seconds() // 3600)} hours of it being "
+            "added), and any method other than `GET` or `POST` on this path is "
+            "a `405`.\n\n"
+            "The page's script sends exactly this request with `fetch` instead "
+            "of navigating, so a browser without JavaScript submits the plain "
+            "form and lands on the same one write path.\n\n"
+            "An empty or whitespace-only wish is a `422`, as is one over "
+            f"{MAX_WISH_LEN} characters -- it is rejected, never truncated. An "
+            "unknown *or* malformed secret is an indistinguishable `404`, and "
+            "never changes any state."
         ),
         responses={
-            303: {"description": "Submitted; redirect to the participant's own page"},
+            303: {"description": "Wish added; redirect to the participant's own page"},
             404: {"description": "Unknown or malformed secret (indistinguishable)"},
-            409: {"description": "Wishes have already been submitted"},
+            409: {"description": f"Already at the cap of {MAX_WISHES} wishes"},
             413: {"description": "Request body too large"},
-            422: {
-                "description": (
-                    f"More than {MAX_WISHES} wishes, or a wish over "
-                    f"{MAX_WISH_LEN} characters"
-                )
-            },
+            422: {"description": f"Empty wish, or one over {MAX_WISH_LEN} characters"},
         },
     )
-    async def submit_wishes(
+    async def add_wish(
         me: CurrentParticipant,
         store: StoreDep,
-        body: Annotated[WishForm, Form()],
+        body: Annotated[WishSubmission, Form()],
     ) -> Response:
         # Reaching this line already means the secret was valid: the only
         # authorization check ran in the dependency, above any mutation.
-        recipient_view = store.view(store.recipient_of(me))
-
-        if me.submitted:
-            # Cheap early out. The authoritative check is inside store.submit,
-            # under the lock, because two people tapping submit in the same
-            # party minute is the normal case.
-            raise _conflict()
-
-        if body.action in ("preview", "none"):
-            # No mutation whatsoever: the confirm page is the irreversibility
-            # gate, and the cleaned values round-trip through hidden fields.
-            #
-            # "none" is the explicit "Weiter ohne Wunsch" button: it discards whatever
-            # is in the fields and confirms an empty list. It deliberately still
-            # goes through the confirm page rather than locking straight away --
-            # submitting is irreversible, so one stray tap must not be able to
-            # commit it.
-            return HTMLResponse(
-                templates.render_confirm(
-                    secret=me.secret,
-                    recipient=recipient_view,
-                    wishes=[] if body.action == "none" else body.wishes,
-                )
-            )
-
-        if body.action == "edit":
-            return HTMLResponse(
-                templates.render_participant(
-                    secret=me.secret,
-                    me=store.view(me),
-                    recipient=recipient_view,
-                    draft=body.wishes,
-                )
-            )
-
-        # action == "submit": the store owns the locking, the inside-the-lock
-        # re-check and the rollback-on-OSError. Do not re-implement any of it
-        # here; just translate what it raises.
+        #
+        # No early-out and no pre-check here: the store owns the lock, the
+        # inside-the-lock read of the current list and the rollback on OSError.
+        # Do not re-implement any of it; just translate what it raises.
         try:
-            store.submit(me.secret, body.wishes)
-        except AlreadySubmitted:
-            raise _conflict()
+            store.add_wish(me.secret, body.wish)
+        except WishLimitReached:
+            raise _limit_reached()
         except KeyError:
             # The secret vanished between dependency and commit. Same bare 404
             # as any other unknown secret.
             raise _reject()
         except OSError:
-            # The store already rolled back, so nothing claims to be locked.
-            # Never show the participant why.
-            log.exception("could not persist wishes for %s", me.key)
+            # The store already rolled back, so the page will not show a wish
+            # that would be gone after a restart. Never show the participant why.
+            log.exception("could not persist a wish for %s", me.key)
             raise HTTPException(status_code=500)
 
-        # 303, not 200: the back button and pull-to-refresh must not re-submit.
+        # 303, not 200: the back button and pull-to-refresh must not re-post,
+        # which on a grow-only list would silently duplicate the wish.
+        return RedirectResponse(url=f"/{quote(me.secret)}", status_code=303)
+
+    @app.post(
+        "/{secret}/wishes/{wish_id}/remove",
+        response_class=HTMLResponse,
+        summary="Remove one of this participant's own recent wishes",
+        description=(
+            "Takes one wish back off the list and answers `303` to `/{secret}`. "
+            "No body: the wish is named by `wish_id` in the path.\n\n"
+            "A `POST` rather than a `DELETE` because an HTML form can only send "
+            "`GET` or `POST`, and this has to work in a browser with no "
+            "JavaScript. The page's script sends the same request with `fetch` "
+            "so it does not navigate.\n\n"
+            "Only possible for "
+            f"{int(REMOVAL_WINDOW.total_seconds() // 3600)} hours after the "
+            "wish was added; after that it is permanent. The window is measured "
+            "**server-side**, from the stored timestamp against the server "
+            "clock, and re-checked while the write lock is held -- nothing the "
+            "client sends about time or removability is consulted. The edge is "
+            "exclusive: at an age of exactly the window, the wish already "
+            "stays.\n\n"
+            "A wish restored from a state file written before timestamps "
+            "existed has no recorded time and is therefore permanent.\n\n"
+            "Wishes are addressed by id, never by list position: removal shifts "
+            "the list, so an index could name a different wish by the time the "
+            "request arrives. Everything else on the list, including every "
+            "other id, is left exactly as it was, and an id is never reused."
+        ),
+        responses={
+            303: {"description": "Wish removed; redirect to the participant's page"},
+            403: {"description": "Past its removal window; nothing was changed"},
+            404: {
+                "description": (
+                    "Unknown or malformed secret, or no wish with that id on "
+                    "this list (indistinguishable, and nothing was changed)"
+                )
+            },
+        },
+    )
+    async def remove_wish(
+        me: CurrentParticipant,
+        store: StoreDep,
+        wish_id: str,
+    ) -> Response:
+        # Reaching this line already means the secret was valid, and the secret
+        # is what scopes the list: `wish_id` is only ever looked up among *this*
+        # participant's wishes, so one link can never reach another's list.
+        #
+        # No `pattern` on `wish_id` for the same reason the secret has none: a
+        # malformed id would get a detailed 422 while an unknown one gets a bare
+        # 404, and the two must look identical. The store's lookup is the only
+        # check, exactly as with the secret.
+        try:
+            store.remove_wish(me.secret, wish_id)
+        except WishNotRemovable:
+            raise _too_late()
+        except (WishNotFound, KeyError):
+            # Unknown id, an id a concurrent request just removed, or a secret
+            # that vanished between dependency and commit. Same bare 404: the
+            # wish is not there, and why is not the participant's business.
+            raise _reject()
+        except OSError:
+            # The store already rolled back, so the page will not hide a wish
+            # whose removal would be undone by a restart.
+            log.exception("could not persist a removal for %s", me.key)
+            raise HTTPException(status_code=500)
+
+        # 303 for the same reason as the append: a refresh must not re-post.
+        # Re-posting a removal is harmless (the id is gone, so it 404s) but a
+        # 404 page after a successful removal would be baffling.
         return RedirectResponse(url=f"/{quote(me.secret)}", status_code=303)
 
     return app

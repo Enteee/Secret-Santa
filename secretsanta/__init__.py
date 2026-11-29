@@ -7,6 +7,6 @@ what makes the app importable (and testable) at all, unlike the single-file
 Flask version it replaces, whose ``argparse.parse_args()`` ran at import time.
 """
 
-__version__ = "1.1"
+__version__ = "2.0"
 
 __all__ = ["__version__"]

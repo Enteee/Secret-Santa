@@ -77,7 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
         "names are given in. Defaults to 128 fresh random bits. MASTER SECRET: "
         "anyone who learns the seed can derive every participant's link, so "
         "treat it as sensitive as the links themselves. Note that a seed cannot "
-        "restore submitted wishes -- only --state-dir does that.",
+        "restore wishes that were added -- only --state-dir does that.",
     )
 
     parser.add_argument(
@@ -85,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help="Directory holding one state file per seed (round-<seed>.json): "
-        "assignment, secrets and submitted wishes. Without it the round is "
+        "assignment, secrets and the wishes added so far. Without it the round is "
         "ephemeral. A run without --seed starts a fresh round; re-running with "
         "a seed resumes that round.",
     )
@@ -94,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--new-round",
         action="store_true",
         help="Discard this seed's stored round and draw it again, deleting "
-        "every wish already submitted. Note it only invalidates the links "
+        "every wish already added. Note it only invalidates the links "
         "already handed out if the seed also changes, since the seed fixes "
         "the round.",
     )

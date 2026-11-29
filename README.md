@@ -7,7 +7,10 @@ This Secret Santa tool assigns each participant a gift recipient and provides th
 - Randomly assigns each participant a recipient, ensuring everyone gives and receives a gift.
 - Generates unique, secret links for participants to view their assignment.
 - Christmas-themed, mobile-first pages, built for phones.
-- Each participant can submit a wishlist of up to 3 wishes, shown only to their Secret Santa.
+- Background music with a mute button and volume slider, and a santa on a sledge
+  flying a different path across the page each time.
+- Each participant builds a wishlist by adding wishes over time, shown only to their
+  Secret Santa, and appearing on their page live without a reload.
 - Assignments and wishlists optionally persist to disk, so a restart keeps every link working.
 - Self-documenting HTTP API with Swagger UI at `/docs`.
 - Supports HTTPS for secure link sharing.
@@ -87,7 +90,7 @@ From a `devenv` shell you can also use the `santa` helper, or `python -m secrets
   the links. It is printed to stdout on startup, so it lands in your terminal
   scrollback and in `docker logs`.
 
-  A seed cannot restore submitted *wishes* - only `--state-dir` does that.
+  A seed cannot restore the *wishes* people added - only `--state-dir` does that.
 
 #### Example
 
@@ -186,24 +189,34 @@ unique link.
 
 ## Wishlists
 
-Each participant's page has a form for up to **3 wishes**. Their Secret Santa - and
-nobody else - sees that list on their own page.
+Each participant's page has a box for adding wishes. Their Secret Santa - and nobody
+else - sees that list on their own page.
 
-- **Submitting is final.** A participant may submit **once**; afterwards the wishes
-  cannot be changed. A confirmation step shows exactly what will be locked in.
-- **Submitting no wishes is allowed**, and there is a **"Weiter ohne Wunsch"** button for
-  saying so explicitly rather than leaving the fields blank. It still goes through
-  the confirmation step, so a stray tap cannot lock you in. The santa then sees
-  "hat keine Wünsche angegeben", which is deliberately distinct from "hat noch
-  nichts abgeschickt".
-- Wishes are capped at 100 characters each (a single-line field, not a paragraph).
-  Over-long or excess wishes are rejected
-  rather than silently truncated.
+- **Add as many as you like, whenever you like.** There are no slots and no deadline;
+  type a wish, press the button, it appears. A santa watching the page sees new
+  wishes arrive without reloading.
+- **A wish can be taken back for 3 hours, then it is permanent.** Each of your own
+  wishes shows how long it stays removable, counting down; once the window closes the
+  remove control goes and the wish stays on the list for good. Your santa may already
+  have read it, which is the whole reason the window is short rather than open-ended.
+- Wishes are capped at 100 characters each (a single-line field, not a paragraph),
+  and there is a generous per-person limit as an abuse backstop. Neither is announced
+  on the page: over-long input is rejected rather than silently truncated, and the
+  limit only shows up if somebody actually reaches it.
 
-To undo a submission, stop the server, set that participant's `submitted` back to
-`false` in the state file, and restart. There is no HTTP route for this on purpose:
-the secret in the URL is the only credential, so anyone who could unlock could also
-have submitted.
+The window is judged by the **server** clock and re-checked when the request arrives,
+so a phone with a wrong clock cannot talk the app into deleting a fixed wish. The
+countdown is only a hint; it is sent as remaining seconds rather than a deadline, so
+clock skew cannot corrupt it.
+
+Wishes restored from a state file written by an older version carry no timestamp.
+Those are treated as permanent rather than freshly added - a migration must never
+hand somebody the ability to delete a wish they previously could not.
+
+To remove a wish after its window has closed, stop the server, edit it out of the
+state file by hand, and restart. There is deliberately no HTTP route for it: the
+secret in the URL is the only credential, so anyone who could delete an old wish is
+exactly the person who could have added it.
 
 ### Restart behaviour
 
@@ -222,7 +235,7 @@ rather than silently invalidating every distributed link; use `--new-round` if t
 is really what you want.
 
 Without a state directory, passing the same `--seed` still reproduces the same links
-and assignment, so the round survives a restart - but every submitted wish is lost,
+and assignment, so the round survives a restart - but every wish added is lost,
 because nothing was written down. Use `--state-dir` for a real exchange.
 
 ## API
