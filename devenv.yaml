@@ -1,0 +1,7 @@
+# nixpkgs is pinned here as a flake input and locked in devenv.lock. devenv.lock
+# is the ONLY nixpkgs pin in this repository: nixpkgs.nix resolves it, so the dev
+# shell, `nix-build` and the Docker image all agree by construction.
+# renovate: datasource=git-refs depName=devenv-nixpkgs packageName=https://github.com/NixOS/nixpkgs currentValue=nixos-26.11
+inputs:
+  nixpkgs:
+    url: github:NixOS/nixpkgs/nixos-26.11

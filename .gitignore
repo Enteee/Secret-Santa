@@ -133,3 +133,17 @@ dmypy.json
 
 # cert files
 *.pem
+
+# direnv
+.direnv/
+
+# devenv
+.devenv*
+devenv.local.nix
+
+# nix build output
+/result
+
+# runtime state: holds every participant secret and their wishes
+/state/
+wishes.json

@@ -1,33 +1,47 @@
 # Secret Santa
 
-This Secret Santa tool assigns each participant a gift recipient and provides them with a unique link to view their assignment. You can run it locally, through Docker using the provided `run.sh` script, or set up a reproducible development environment with `nix` and `direnv`.
+This Secret Santa tool assigns each participant a gift recipient and provides them with a unique link to view their assignment. You can run it locally, through Docker using the provided `run.sh` script, or set up a reproducible development environment with [`devenv`](https://devenv.sh).
 
 ## Features
 
 - Randomly assigns each participant a recipient, ensuring everyone gives and receives a gift.
 - Generates unique, secret links for participants to view their assignment.
+- Christmas-themed, mobile-first pages, built for phones.
+- Each participant can submit a wishlist of up to 3 wishes, shown only to their Secret Santa.
+- Assignments and wishlists optionally persist to disk, so a restart keeps every link working.
+- Self-documenting HTTP API with Swagger UI at `/docs`.
 - Supports HTTPS for secure link sharing.
 
 ## Requirements
 
-- **Python 3.6+**
-- **Flask**
+- **Python 3.11+**
+- **FastAPI**, **Pydantic**, **uvicorn**, **Jinja2**, **python-multipart**, **cryptography**
 - **Docker** (if using `run.sh`)
-- **Nix** and **Direnv** (optional, for reproducible development environment)
+- **[devenv](https://devenv.sh)** (optional, for a reproducible development environment)
 
-To install Flask, run:
+The `devenv` shell below provides all of these. Otherwise:
 ```bash
-pip install flask
+pip install fastapi uvicorn pydantic jinja2 python-multipart cryptography
 ```
 
 ### Optional Tools for Development
 
-This project offers a reproducible development environment using [`nix`](https://nixos.org/download/) and [`direnv`](https://direnv.net/docs/installation.html). With these, dependencies are managed automatically, making setup simple and consistent.
+This project offers a reproducible development environment using [`devenv`](https://devenv.sh), described in `devenv.nix`. Dependencies are managed automatically, making setup simple and consistent.
 
-1. **Install** `nix` and `direnv` by following their respective installation instructions.
-2. Run `direnv allow` in the project directory. This will automatically set up the necessary environment.
+1. **Install** [`devenv`](https://devenv.sh/getting-started/).
+2. Run `devenv shell` in the project directory to get a shell with Python, Flask, `cryptography`, `ipdb` and `black` on `PATH`.
 
-With `nix` and `direnv`, all dependencies will be configured, and you'll have a consistent development environment ready to go.
+The shell provides two helpers:
+
+- `santa [options] santas...` - run the server straight from the working tree.
+- `test` - run the test suite with `pytest`.
+- `fmt` - format the project with `black`.
+
+Exact dependency versions are pinned in `devenv.lock`, so everyone gets the same environment; run `devenv update` to refresh the pins.
+
+If you also use [`direnv`](https://direnv.net/docs/installation.html), run `direnv allow` once and the environment loads automatically whenever you enter the directory.
+
+To build the installable package - the same derivation (`derivation.nix`) that the Dockerfile installs - run `devenv build outputs.secret-santa`.
 
 ## Usage
 
@@ -36,8 +50,10 @@ With `nix` and `direnv`, all dependencies will be configured, and you'll have a 
 Run the Secret Santa tool from the command line, specifying participants and optional server settings.
 
 ```bash
-python secretsanta.py [options] santas...
+secretsanta [options] santas...
 ```
+
+From a `devenv` shell you can also use the `santa` helper, or `python -m secretsanta`.
 
 #### Required Argument
 
@@ -48,15 +64,23 @@ python secretsanta.py [options] santas...
 - `--print_host` - Hostname for generated links. Default: `localhost`.
 - `--port` - Port for the web server. Default: `80`.
 - `--tls-cert` - Path to a TLS certificate for HTTPS.
-- `--tls-key` - Path to a TLS key.
-- `--seed` - Random seed for reproducible results. Defaults to a random 128-bit seed.
+- `--tls-key` - Path to a TLS key. If cert and key are not both given, a throwaway
+  self-signed certificate is generated at startup and browsers will warn.
+- `--state-file` - JSON file holding the assignment and all wishlists. Without it
+  nothing is persisted and a restart invalidates every link. **The file contains
+  every participant's secret - treat it as a credential store.**
+- `--new-round` - Discard an existing state file and assign anew. This invalidates
+  all previously distributed links and deletes all wishes.
+- `--seed` - Fixes the *assignment* when a round is first generated. Secrets
+  themselves are cryptographically random, so reproducibility across restarts comes
+  from `--state-file`, not from the seed.
 
 #### Example
 
 To assign Secret Santa participants and run the server on `localhost`, port `5000`:
 
 ```bash
-python secretsanta.py --print_host "localhost" --port 5000 Alice Bob Charlie
+secretsanta --print_host "localhost" --port 5000 Alice Bob Charlie
 ```
 
 This will generate and print unique links for each participant, displaying their Secret Santa assignment when visited.
@@ -80,8 +104,13 @@ The script uses the following environment variables, with default values if not 
 - `TLS_CERT` - Path to the TLS certificate file. Default: `./cert.pem`.
 - `TLS_KEY` - Path to the TLS key file. Default: `./key.pem`.
 - `PORT` - The port the web server will use. Default: `42418`.
+- `STATE_DIR` - Host directory holding `wishes.json`. Default: `./state`, created if missing.
 
 The script will check that `TLS_CERT` and `TLS_KEY` exist. If not, it will exit with an error.
+
+`STATE_DIR` is mounted as a *directory* rather than mounting the state file itself:
+the file is replaced atomically via `os.replace()`, and renaming over a bind-mounted
+file fails with `EBUSY`.
 
 #### Example
 
@@ -103,7 +132,62 @@ Bob: https://localhost:42418/<unique_secret>
 Charlie: https://localhost:42418/<unique_secret>
 ```
 
-Each participant can view only their own assignment using their unique link.
+The links are printed in a shuffled order so the output itself does not reveal who
+gives to whom. Each participant can view only their own assignment using their
+unique link.
+
+## Wishlists
+
+Each participant's page has a form for up to **3 wishes**. Their Secret Santa - and
+nobody else - sees that list on their own page.
+
+- **Submitting is final.** A participant may submit **once**; afterwards the wishes
+  cannot be changed. A confirmation step shows exactly what will be locked in.
+- **Submitting no wishes is allowed.** The santa then sees "hat keine Wünsche
+  angegeben", which is deliberately distinct from "hat noch nichts abgeschickt".
+- Wishes are capped at 200 characters each. Over-long or excess wishes are rejected
+  rather than silently truncated.
+
+To undo a submission, stop the server, set that participant's `submitted` back to
+`false` in the state file, and restart. There is no HTTP route for this on purpose:
+the secret in the URL is the only credential, so anyone who could unlock could also
+have submitted.
+
+### Restart behaviour
+
+With `--state-file`, restarting with the **same set of participants** reuses the
+stored assignment, secrets and wishes - every link already handed out keeps working.
+The name list may be given in a different order. Adding or removing a participant
+makes the tool refuse to start, rather than silently invalidating every distributed
+link; use `--new-round` if that is really what you want.
+
+## API
+
+The HTTP API is documented and browsable:
+
+- `/docs` - Swagger UI
+- `/redoc` - ReDoc
+- `/openapi.json` - the OpenAPI schema
+
+Swagger UI is loaded from a CDN, so no static assets ship with this project.
+
+Every API call is keyed by the participant's secret as the first path segment -
+that secret is the only credential, equivalent to a bearer token. A request with an
+unknown or malformed secret returns `404` and changes nothing. The participant pages
+themselves are deliberately excluded from the schema.
+
+## Running on the public internet
+
+This started life as a tool for a LAN evening. If you expose it publicly, be aware:
+
+- **Use a real certificate.** The generated self-signed fallback trains participants
+  to click through browser warnings.
+- **Behind a reverse proxy**, pass uvicorn's `--proxy-headers` /
+  `--forwarded-allow-ips`, or logs will show the proxy's address.
+- **Secret links appear in logs.** Access logs, `docker logs` and the state file are
+  all credential stores; protect them accordingly.
+- **There is no rate limiting.** Secrets carry ~89 bits of entropy so guessing is
+  impractical, but a leaked link grants full access to that participant's page.
 
 ## License
 
