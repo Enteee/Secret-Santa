@@ -54,7 +54,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import decor, music, player, templates
+from . import card, decor, music, player, templates
 from .models import (
     MAX_WISHES,
     MAX_WISH_LEN,
@@ -347,7 +347,9 @@ def create_app(store: Store) -> FastAPI:
         return RedirectResponse(url="/docs", status_code=302)
 
     @app.get("/{secret}", include_in_schema=False, response_class=HTMLResponse)
-    async def participant_page(me: CurrentParticipant, store: StoreDep) -> Response:
+    async def participant_page(
+        request: Request, me: CurrentParticipant, store: StoreDep
+    ) -> Response:
         recipient = store.recipient_of(me)
         return HTMLResponse(
             templates.render_participant(
@@ -356,6 +358,10 @@ def create_app(store: Store) -> FastAPI:
                 # own list, so the santee's half cannot grow a remove button.
                 me=store.own_view(me),
                 recipient=store.view(recipient),
+                # Absolute, because link-preview scrapers do not resolve
+                # relative URLs. Taken from the request rather than --print_host
+                # so it is right whatever name the page was actually reached by.
+                card_url=str(request.url_for("preview_card", secret=me.secret)),
             )
         )
 
@@ -394,6 +400,19 @@ def create_app(store: Store) -> FastAPI:
             media_type="text/javascript; charset=utf-8",
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.api_route(
+        "/{secret}/card.png", methods=["GET", "HEAD"], include_in_schema=False
+    )
+    async def preview_card(me: CurrentParticipant) -> Response:
+        # The link-preview image. It carries no name and no assignment -- see
+        # card.py. Behind the secret like every other route, which costs
+        # nothing: a scraper following the shared link already has it.
+        # No Cache-Control here on purpose: the security middleware sets
+        # no-store on every response, and a header set here would be
+        # overwritten. Caching this would be harmless -- it is the same bytes
+        # for everyone -- but not worth special-casing the middleware for.
+        return Response(content=card.PNG_BYTES, media_type="image/png")
 
     # HEAD as well as GET: media clients probe a source before fetching it,
     # and @app.get registers GET only -- unlike Flask, which auto-handled HEAD.

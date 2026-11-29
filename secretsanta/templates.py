@@ -128,6 +128,28 @@ LAYOUT = """<!doctype html>
 <meta name="color-scheme" content="dark">
 <meta name="robots" content="noindex, nofollow">
 <title>Secret Santa</title>
+<!-- Link preview. Deliberately says nothing: a participant link is a
+     capability URL, so pasting one into a group chat shows this card to
+     everyone in the room and to the provider's crawler. Naming the recipient
+     here would spoil the surprise exactly as putting it in <title> would.
+     og:image is absolute because scrapers do not resolve relative URLs. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Secret Santa">
+<meta property="og:locale" content="de_DE">
+<meta property="og:title" content="Secret Santa">
+<meta property="og:description" content="Dein persönlicher Link. Öffne ihn nur selbst – er verrät, wen du beschenkst.">
+<meta name="description" content="Dein persönlicher Link. Öffne ihn nur selbst – er verrät, wen du beschenkst.">
+{% if card_url %}
+<meta property="og:image" content="{{ card_url }}">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Verschneiter Nachthimmel mit einer Girlande">
+<meta name="twitter:card" content="summary_large_image">
+{% else %}
+<meta name="twitter:card" content="summary">
+{% endif %}
+<meta name="theme-color" content="#07192a">
 <link rel="icon" href='data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2064%2064%22%3E%3Ctext%20x=%2232%22%20y=%2250%22%20font-size=%2252%22%20text-anchor=%22middle%22%3E%F0%9F%8E%84%3C/text%3E%3C/svg%3E'>
 <style>
 *,*::before,*::after{box-sizing:border-box}
@@ -349,7 +371,7 @@ PAGE_SANTA = """{% extends "layout.html" %}
     <div class="note">
       <strong>Du kannst jederzeit weitere Wünsche hinzufügen.</strong>
       Einen neuen Wunsch kannst du noch {{ removal_window }} lang wieder
-      entfernen – danach bleibt er auf der Liste stehen.
+      entfernen.
     </div>
 
     <!-- Plain POST, and it stays plain: without JavaScript this submits, the
@@ -876,6 +898,7 @@ def render_participant(
     secret: str,
     me: OwnWishlistView,
     recipient: WishlistView,
+    card_url: str = "",
 ) -> str:
     """The page behind ``GET /{secret}``.
 
@@ -888,6 +911,7 @@ def render_participant(
     can put a remove button on somebody else's wishes.
     """
     return ENV.get_template("santa.html").render(
+        card_url=card_url,
         **_chrome(),
         secret=secret,
         me=me,

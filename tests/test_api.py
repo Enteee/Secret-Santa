@@ -184,7 +184,6 @@ def test_the_page_invites_adding_more_and_explains_the_removal_window(client, st
     assert "Du kannst jederzeit weitere Wünsche hinzufügen." in page
     assert templates.REMOVAL_WINDOW_LABEL in page
     assert "entfernen" in page
-    assert "bleibt er auf der Liste stehen" in page
     assert "Hinzufügen" in page
 
 
@@ -1489,3 +1488,58 @@ def test_the_script_ticks_both_lists_and_tells_them_apart(client, store):
     assert ".rm-left" in script, "the button's countdown span, not the button"
     assert "fixOwn" in script and "fixSantee" in script
     assert "innerHTML" not in script
+
+
+# -- link preview ----------------------------------------------------------
+
+
+def test_the_link_preview_gives_nothing_away(client, store):
+    """A participant link is a capability URL.
+
+    Pasted into a group chat it is unfurled for everyone in the room, and
+    fetched by the provider's crawler. So the card must not name the owner,
+    the recipient, or any wish -- the same reason <title> is generic.
+    """
+    me = store.participants[0]
+    santee = store.recipient_of(me)
+    store.add_wish(santee.secret, "Wollsocken")
+
+    page = client.get(f"/{me.secret}").text
+    head = page[: page.index("</head>")]
+
+    for participant in store.participants:
+        assert participant.name not in head
+    assert "Wollsocken" not in head
+    assert 'property="og:title" content="Secret Santa"' in head
+    assert 'name="twitter:card"' in head
+
+
+def test_the_preview_image_url_is_absolute(client, store):
+    """Scrapers do not resolve a relative og:image."""
+    me = store.participants[0]
+    page = client.get(f"/{me.secret}").text
+    match = re.search(r'<meta property="og:image" content="([^"]+)"', page)
+    assert match, "og:image is declared"
+    assert match.group(1).startswith("http"), match.group(1)
+    assert match.group(1).endswith("/card.png")
+
+
+def test_the_preview_image_is_a_png_behind_the_secret(client, store):
+    me = store.participants[0]
+    response = client.get(f"/{me.secret}/card.png")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert response.content.startswith(b"\x89PNG\r\n\x1a\n")
+    # Keyed by the secret like every other route.
+    assert client.get("/wrongsecret/card.png").status_code == 404
+    # Crawlers probe with HEAD before fetching.
+    assert client.head(f"/{me.secret}/card.png").status_code == 200
+
+
+def test_the_preview_image_is_the_same_for_everybody(client, store):
+    """It depends on nothing, so it can never become a side channel."""
+    a, b = store.participants[0], store.participants[1]
+    assert (
+        client.get(f"/{a.secret}/card.png").content
+        == client.get(f"/{b.secret}/card.png").content
+    )
