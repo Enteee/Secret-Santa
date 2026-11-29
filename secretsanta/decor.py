@@ -18,6 +18,11 @@ import random
 
 from markupsafe import Markup
 
+#: Fully offscreen at each end. See _flight_style for why the left one is a
+#: percentage of the element rather than a viewport fraction.
+OFF_LEFT = "calc(-100% - 4vw)"
+OFF_RIGHT = "108vw"
+
 CSS = """
 /* The sleigh crossing the page. position:fixed and pointer-events:none so it
    can never affect layout or swallow a tap; it starts and ends well past the
@@ -174,7 +179,13 @@ def _flight_style() -> str:
     does not always begin with an empty sky.
     """
     rightwards = random.random() < 0.5
-    x0, x1 = ("-32vw", "128vw") if rightwards else ("128vw", "-32vw")
+    # OFF_LEFT is a percentage of the element's own width, not a slice of the
+    # viewport: a translate() percentage resolves against the element itself.
+    # "-32vw" was 125px on a 390px phone while the sleigh is up to 190px wide,
+    # so ~65px of it sat on screen at the start of every lap and the sleigh
+    # popped into existence instead of sliding in. OFF_RIGHT needs no such care
+    # -- the element is positioned at left:0, so 108vw already clears it.
+    x0, x1 = (OFF_LEFT, OFF_RIGHT) if rightwards else (OFF_RIGHT, OFF_LEFT)
 
     # A real diagonal: start and finish well apart vertically, climbing or
     # descending at random, not a horizontal slide with a wobble.
@@ -213,6 +224,10 @@ JS = """(function () {
 
   function pick(lo, hi) { return lo + Math.floor(Math.random() * (hi - lo + 1)); }
 
+  /* Must match decor.OFF_LEFT / decor.OFF_RIGHT. */
+  var OFF_LEFT = "calc(-100% - 4vw)";
+  var OFF_RIGHT = "108vw";
+
   function reroll() {
     var rightwards = Math.random() < 0.5;
     var descending = Math.random() < 0.5;
@@ -221,8 +236,8 @@ JS = """(function () {
     var y0 = descending ? high : low;
     var y1 = descending ? low : high;
     var style = sleigh.style;
-    style.setProperty("--x0", rightwards ? "-32vw" : "128vw");
-    style.setProperty("--x1", rightwards ? "128vw" : "-32vw");
+    style.setProperty("--x0", rightwards ? OFF_LEFT : OFF_RIGHT);
+    style.setProperty("--x1", rightwards ? OFF_RIGHT : OFF_LEFT);
     style.setProperty("--xm", pick(38, 58) + "vw");
     style.setProperty("--y0", y0 + "vh");
     style.setProperty("--ym", Math.max(0, ((y0 + y1) / 2 | 0) - pick(4, 12)) + "vh");
@@ -230,9 +245,19 @@ JS = """(function () {
     style.setProperty("--dur", pick(14, 34) + "s");
     style.setProperty("--w", pick(110, 190) + "px");
     style.setProperty("--flip", rightwards ? "1" : "-1");
-    /* The delay only applies to the first run; clear it so later laps start
-       immediately rather than re-waiting the server's negative offset. */
     style.setProperty("--delay", "0s");
+
+    /* Restart rather than let the running animation absorb the new values.
+       Both --delay and --dur feed the animation's timeline, and editing either
+       mid-flight moves the playhead instead of the path: clearing the server's
+       -21s delay shifted local time by -21s and teleported the sleigh into the
+       middle of the screen, and a new duration re-maps the elapsed time to an
+       arbitrary point of the new lap. Forcing a reflow between "none" and ""
+       makes the browser tear the animation down and start it again from zero,
+       so the next lap genuinely begins at x0. */
+    sleigh.style.animationName = "none";
+    void sleigh.offsetWidth;
+    sleigh.style.animationName = "";
   }
 
   sleigh.addEventListener("animationiteration", function (event) {
