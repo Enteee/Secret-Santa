@@ -215,6 +215,7 @@ PAGE_SANTA = """{% extends "layout.html" %}
       </label>
 {% endfor %}
       <button class="btn btn-primary" type="submit" name="action" value="preview">Weiter</button>
+      <button class="btn btn-ghost" type="submit" name="action" value="none">Kein Wunsch</button>
     </form>
 {% endif %}
 {% endblock %}

@@ -137,7 +137,7 @@ class WishForm(WishSubmission):
     ``WishSubmission`` -- and documents both fields in a single OpenAPI schema.
     """
 
-    action: Literal["preview", "edit", "submit"] = "preview"
+    action: Literal["preview", "none", "edit", "submit"] = "preview"
 
 
 # -- the single rejection -------------------------------------------------
@@ -321,6 +321,8 @@ def create_app(store: Store) -> FastAPI:
             "`wishes` may be repeated; empty fields are dropped, and zero wishes "
             "is a valid submission.\n\n"
             "* `action=preview` -- render the confirmation page. **No mutation.**\n"
+            "* `action=none` -- same, for an explicitly empty wishlist: any "
+            "submitted wishes are discarded. **No mutation.**\n"
             "* `action=edit` -- re-render the form with the submitted draft.\n"
             "* `action=submit` -- write the wishes irreversibly and answer `303` "
             "to `/{secret}`, so that the back button and pull-to-refresh do not "
@@ -333,7 +335,12 @@ def create_app(store: Store) -> FastAPI:
             404: {"description": "Unknown or malformed secret (indistinguishable)"},
             409: {"description": "Wishes have already been submitted"},
             413: {"description": "Request body too large"},
-            422: {"description": "More than 3 wishes, or a wish over 200 characters"},
+            422: {
+                "description": (
+                    f"More than {MAX_WISHES} wishes, or a wish over "
+                    f"{MAX_WISH_LEN} characters"
+                )
+            },
         },
     )
     async def submit_wishes(
@@ -351,14 +358,20 @@ def create_app(store: Store) -> FastAPI:
             # party minute is the normal case.
             raise _conflict()
 
-        if body.action == "preview":
+        if body.action in ("preview", "none"):
             # No mutation whatsoever: the confirm page is the irreversibility
             # gate, and the cleaned values round-trip through hidden fields.
+            #
+            # "none" is the explicit "Kein Wunsch" button: it discards whatever
+            # is in the fields and confirms an empty list. It deliberately still
+            # goes through the confirm page rather than locking straight away --
+            # submitting is irreversible, so one stray tap must not be able to
+            # commit it.
             return HTMLResponse(
                 templates.render_confirm(
                     secret=me.secret,
                     recipient=recipient_view,
-                    wishes=body.wishes,
+                    wishes=[] if body.action == "none" else body.wishes,
                 )
             )
 

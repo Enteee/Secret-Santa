@@ -191,8 +191,11 @@ nobody else - sees that list on their own page.
 
 - **Submitting is final.** A participant may submit **once**; afterwards the wishes
   cannot be changed. A confirmation step shows exactly what will be locked in.
-- **Submitting no wishes is allowed.** The santa then sees "hat keine Wünsche
-  angegeben", which is deliberately distinct from "hat noch nichts abgeschickt".
+- **Submitting no wishes is allowed**, and there is a **"Kein Wunsch"** button for
+  saying so explicitly rather than leaving the fields blank. It still goes through
+  the confirmation step, so a stray tap cannot lock you in. The santa then sees
+  "hat keine Wünsche angegeben", which is deliberately distinct from "hat noch
+  nichts abgeschickt".
 - Wishes are capped at 100 characters each (a single-line field, not a paragraph).
   Over-long or excess wishes are rejected
   rather than silently truncated.

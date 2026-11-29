@@ -376,3 +376,46 @@ def test_each_app_serves_only_its_own_store():
     client_one = TestClient(create_app(one), follow_redirects=False)
     secret_of_two = two.participants[0].secret
     assert client_one.get(f"/{secret_of_two}").status_code == 404
+
+
+# -- the "Kein Wunsch" button ----------------------------------------------
+
+
+def test_kein_wunsch_button_confirms_an_empty_list(client, store):
+    """The explicit opt-out goes to the confirm page, not straight to a lock."""
+    me = store.participants[0]
+    response = post(client, me.secret, [], "none")
+    assert response.status_code == 200
+    assert "keine" in response.text.lower()
+    # Still nothing written: the confirm page is the irreversibility gate.
+    assert me.submitted is False
+    assert me.wishes == []
+
+
+def test_kein_wunsch_discards_anything_typed_in_the_fields(client, store):
+    """Pressing it with text in the fields must mean "no wishes", not that text.
+
+    The browser posts the inputs regardless of which button was used, so the
+    handler has to ignore them for this action.
+    """
+    me = store.participants[0]
+    response = post(client, me.secret, ["Wollsocken", "Fahrrad"], "none")
+    assert response.status_code == 200
+    assert "Wollsocken" not in response.text
+    assert "Fahrrad" not in response.text
+
+
+def test_kein_wunsch_then_submit_locks_with_no_wishes(client, store):
+    me = store.participants[0]
+    post(client, me.secret, ["Wollsocken"], "none")
+    response = post(client, me.secret, [], "submit")
+    assert response.status_code == 303
+    assert me.submitted is True
+    assert me.wishes == []  # locked, and explicitly empty
+
+
+def test_kein_wunsch_needs_a_valid_secret_like_everything_else(client, store):
+    before = snapshot(store)
+    response = client.post("/wrongsecret/wishes", data={"action": "none"})
+    assert response.status_code == 404
+    assert snapshot(store) == before
