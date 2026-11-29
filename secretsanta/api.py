@@ -37,8 +37,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import templates
-from .models import MAX_WISHES, MAX_WISH_LEN, WishSubmission
+from . import music, templates
+from .models import MAX_WISHES, MAX_WISH_LEN, WishesResponse, WishSubmission
 from .state import AlreadySubmitted, Participant, Store
 
 log = logging.getLogger("secretsanta")
@@ -52,11 +52,16 @@ MAX_BODY_BYTES = 16 * 1024
 #: only paths that get the relaxed CSP.
 DOCS_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
 
-#: Participant pages ship zero JavaScript, so ``default-src 'none'`` with no
-#: ``script-src`` at all is free -- and it is a complete XSS backstop: even if
-#: autoescaping were somehow defeated, injected script could not execute.
+#: Participant pages now carry one script (polling for new wishes) and play
+#: audio, so ``default-src 'none'`` can no longer stand alone. It is still a
+#: tight policy: ``script-src 'self'`` with no ``'unsafe-inline'`` and no
+#: ``'unsafe-eval'`` means injected markup cannot execute -- only the script
+#: served from our own route can -- and the script touches the DOM through
+#: textContent only. ``connect-src 'self'`` keeps the polling on this origin,
+#: and nothing may be loaded from anywhere else.
 CSP_STRICT = (
     "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+    "script-src 'self'; connect-src 'self'; media-src 'self'; "
     "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 )
 
@@ -312,12 +317,52 @@ def create_app(store: Store) -> FastAPI:
             )
         )
 
+    @app.get(
+        "/{secret}/wishes",
+        summary="Read this participant's own entry and their santee's",
+        description=(
+            "What the page polls so a santee's wishes appear without a reload. "
+            "Returns only what the page already displays -- never a secret or a "
+            "roster key."
+        ),
+        responses={
+            404: {"description": "Unknown secret (indistinguishable from malformed)"}
+        },
+    )
+    async def read_wishes(me: CurrentParticipant, store: StoreDep) -> WishesResponse:
+        return WishesResponse(
+            me=store.view(me),
+            recipient=store.view(store.recipient_of(me)),
+        )
+
+    @app.api_route("/{secret}/app.js", methods=["GET", "HEAD"], include_in_schema=False)
+    async def page_script(me: CurrentParticipant) -> Response:
+        # Served from a route rather than inlined, so the CSP can be
+        # `script-src 'self'` instead of `'unsafe-inline'` -- injected markup
+        # then cannot execute even if escaping were somehow defeated. Behind the
+        # secret like everything else, for one authorization rule, not two.
+        return Response(
+            content=templates.APP_JS,
+            media_type="text/javascript; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    # HEAD as well as GET: media clients probe a source before fetching it,
+    # and @app.get registers GET only -- unlike Flask, which auto-handled HEAD.
+    @app.api_route(
+        "/{secret}/music.wav", methods=["GET", "HEAD"], include_in_schema=False
+    )
+    async def background_music(me: CurrentParticipant) -> Response:
+        # Not inlined as a data: URI, so the page stays a few kilobytes and the
+        # ~80 kB of audio is only fetched when it is actually played.
+        return Response(content=music.WAV_BYTES, media_type="audio/wav")
+
     @app.post(
         "/{secret}/wishes",
         response_class=HTMLResponse,
         summary="Preview, edit or finally submit a participant's wishes",
         description=(
-            "Form-encoded (`application/x-www-form-urlencoded`), no JavaScript. "
+            "Form-encoded (`application/x-www-form-urlencoded`). The form works without JavaScript; the page script only polls for updates. "
             "`wishes` may be repeated; empty fields are dropped, and zero wishes "
             "is a valid submission.\n\n"
             "* `action=preview` -- render the confirmation page. **No mutation.**\n"

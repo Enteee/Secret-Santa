@@ -74,3 +74,13 @@ class WishlistView(BaseModel):
     name: str
     submitted: bool
     wishes: list[str]
+
+
+class WishesResponse(BaseModel):
+    """What the page polls for: my own entry and my santee's.
+
+    Never includes a secret or a roster key -- only what the page already shows.
+    """
+
+    me: WishlistView
+    recipient: WishlistView
