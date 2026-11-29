@@ -7,7 +7,7 @@ This Secret Santa tool assigns each participant a gift recipient and provides th
 - Randomly assigns each participant a recipient, ensuring everyone gives and receives a gift.
 - Generates unique, secret links for participants to view their assignment.
 - Christmas-themed, mobile-first pages, built for phones.
-- Background music with a mute button and volume slider, and a santa on a sledge
+- Background music that starts quietly, with a mute button, and a santa on a sledge
   flying a different path across the page each time.
 - Each participant builds a wishlist by adding wishes over time, shown only to their
   Secret Santa, and appearing on their page live without a reload.
